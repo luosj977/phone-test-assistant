@@ -89,3 +89,12 @@ class AppState(QObject):
 
     def package_config_key(self) -> str:
         return "last_ios_bundle_id" if self.is_ios() else "last_android_package"
+
+    def current_platform_key(self) -> str:
+        return self.current_platform or "android"
+
+    def get_platform_save_dir(self) -> str:
+        return self.config.save_dir_for_platform(self.current_platform_key())
+
+    def set_platform_save_dir(self, path: str):
+        self.config.set_save_dir_for_platform(self.current_platform_key(), path)

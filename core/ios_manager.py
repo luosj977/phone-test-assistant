@@ -593,13 +593,14 @@ class IosBackend:
         filter_text: Optional[str],
         line_cb: Callable[[str], None],
         should_stop: Callable[[], bool],
+        log_dirs: Optional[List[str]] = None,
     ) -> int:
         bundle_id = normalize_ios_bundle_id(bundle_id)
         if not bundle_id:
             raise DeviceError("请填写 Bundle ID（例如 com.hb.jackery）。")
 
         async def inner():
-            roots = list(IOS_DEFAULT_LOG_DIRS)
+            roots = list(log_dirs or IOS_DEFAULT_LOG_DIRS)
             offsets: dict[str, int] = {}
             buffers: dict[str, str] = {}
             active_path: Optional[str] = None
@@ -715,3 +716,82 @@ class IosBackend:
         if size > max_bytes:
             text += f"\n\n--- 文件共 {size} 字节，仅显示前 {max_bytes} 字节 ---"
         return text
+
+
+def run_ios_pairing_step(step: str, serial: str = "") -> tuple[bool, str]:
+    """配对向导单步检测，返回 (成功, 说明)。"""
+    if step == "dependency":
+        if IOS_AVAILABLE:
+            return True, ios_dependency_hint()
+        return False, ios_dependency_hint()
+
+    if not IOS_AVAILABLE:
+        return False, ios_dependency_hint()
+
+    async def list_step():
+        devs = await usbmux_list_devices()
+        return devs
+
+    if step == "usb":
+        try:
+            devs = _run_async(list_step())
+            if not devs:
+                return False, "未检测到 USB 连接的 iPhone。请插线并解锁手机。"
+            names = ", ".join(d.serial for d in devs[:3])
+            return True, f"已检测到 {len(devs)} 台设备：{names}"
+        except Exception as exc:  # noqa: BLE001
+            return False, f"usbmux 枚举失败：{exc}"
+
+    if step == "pair":
+        target = serial
+        if not target:
+            try:
+                devs = _run_async(list_step())
+                if not devs:
+                    return False, "无可用设备，请先完成 USB 检测。"
+                target = devs[0].serial
+            except Exception as exc:  # noqa: BLE001
+                return False, str(exc)
+        try:
+            async def pair_step():
+                client = await _connect_lockdown(target)
+                name = await client.get_value(key="DeviceName") or target
+                return str(name)
+
+            name = _run_async(pair_step())
+            return True, f"配对成功：{name}"
+        except DeviceError as exc:
+            return False, str(exc)
+        except Exception as exc:  # noqa: BLE001
+            return False, _translate_ios_error(exc).args[0]
+
+    if step == "afc":
+        target = serial
+        if not target:
+            try:
+                devs = _run_async(list_step())
+                target = devs[0].serial if devs else ""
+            except Exception:  # noqa: BLE001
+                target = ""
+        if not target:
+            return False, "无可用设备。"
+        try:
+            backend = IosBackend()
+            backend.list_dir(target, "/DCIM")
+            return True, "相册 /DCIM 访问正常，截图/录屏功能可用。"
+        except Exception as exc:  # noqa: BLE001
+            return False, str(_translate_ios_error(exc))
+
+    return False, f"未知步骤：{step}"
+
+
+def check_ios_wireless_tunnel_hint() -> str:
+    """iOS 无线连接（实验）：说明与当前环境提示。"""
+    if not IOS_AVAILABLE:
+        return "需先安装 pymobiledevice3。"
+    return (
+        "实验功能：iOS 17+ 无线调试需在 Windows 上以管理员身份运行 "
+        "`pymobiledevice3 remote start-tunnel`，并开启 iPhone 开发者模式。"
+        "当前版本仅 USB 稳定支持；无线能力后续迭代。"
+    )
+

@@ -1,4 +1,4 @@
-"""实时日志捕获子页：Android logcat / iOS App 沙盒 HbLogs，滚动显示并保存到本地。"""
+"""实时日志捕获子页：Android logcat / iOS HbLogs 或 syslog，滚动显示并保存到本地。"""
 from __future__ import annotations
 
 import os
@@ -20,26 +20,38 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
+from core.app_profiles import AppProfile
+from core.config import normalize_ios_bundle_id
 from core.state import AppState
+from ui.ios_pairing_wizard import open_ios_pairing_wizard
 from workers.async_task import run_async
 from workers.logcat_worker import LogcatWorker
-from workers.syslog_worker import SyslogWorker
+from workers.syslog_worker import HbLogsWorker, IosSyslogWorker
 
 LEVELS = ["V (全部)", "D (调试)", "I (信息)", "W (警告)", "E (错误)"]
 LEVEL_CODES = ["V", "D", "I", "W", "E"]
+IOS_LOG_SOURCES = ["HbLogs（推荐，业务日志）", "系统 syslog（备用）"]
 
 
 class LiveLogPanel(QWidget):
-    def __init__(self, state: AppState, get_package: Callable[[], str], parent=None):
+    def __init__(
+        self,
+        state: AppState,
+        get_package: Callable[[], str],
+        get_profile: Callable[[], AppProfile | None] | None = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self.state = state
         self.get_package = get_package
+        self.get_profile = get_profile
         self._tasks = []
-        self.worker: LogcatWorker | SyslogWorker | None = None
+        self.worker: LogcatWorker | HbLogsWorker | IosSyslogWorker | None = None
         self.capturing = False
         self._start_time = 0
         self._line_count = 0
@@ -73,16 +85,40 @@ class LiveLogPanel(QWidget):
         self.pid_row.addStretch(1)
         layout.addLayout(self.pid_row)
 
+        self.ios_source_row = QHBoxLayout()
+        self.ios_source_row.addWidget(QLabel("iOS 日志来源："))
+        self.ios_source_combo = QComboBox()
+        self.ios_source_combo.addItems(IOS_LOG_SOURCES)
+        saved_src = self.state.config.get("ios_log_source", "hblogs")
+        self.ios_source_combo.setCurrentIndex(1 if saved_src == "syslog" else 0)
+        self.ios_source_row.addWidget(self.ios_source_combo, 1)
+        layout.addLayout(self.ios_source_row)
+
         self.ios_filter_row = QHBoxLayout()
         self.ios_filter_row.addWidget(QLabel("内容过滤（可选）："))
         self.ios_filter_edit = QLineEdit()
-        self.ios_filter_edit.setPlaceholderText("可选，仅显示包含该关键词的 HbLogs 行")
+        self.ios_filter_edit.setPlaceholderText("可选，仅显示包含该关键词的日志行")
         self.ios_filter_row.addWidget(self.ios_filter_edit, 1)
         layout.addLayout(self.ios_filter_row)
 
+        limit_row = QHBoxLayout()
+        limit_row.addWidget(QLabel("最长捕获："))
+        self.duration_spin = QSpinBox()
+        self.duration_spin.setRange(1, 720)
+        self.duration_spin.setSuffix(" 分钟")
+        self.duration_spin.setValue(max(1, int(self.state.config.get("log_max_duration_sec", 1800)) // 60))
+        limit_row.addWidget(self.duration_spin)
+        limit_row.addWidget(QLabel("文件上限："))
+        self.size_spin = QSpinBox()
+        self.size_spin.setRange(1, 500)
+        self.size_spin.setSuffix(" MB")
+        self.size_spin.setValue(int(self.state.config.get("log_max_file_mb", 50) or 50))
+        limit_row.addStretch(1)
+        layout.addLayout(limit_row)
+
         save_row = QHBoxLayout()
         save_row.addWidget(QLabel("捕获保存到："))
-        self.save_dir_edit = QLineEdit(self.state.config.get("save_dir", ""))
+        self.save_dir_edit = QLineEdit(self.state.get_platform_save_dir())
         save_row.addWidget(self.save_dir_edit, 1)
         browse_btn = QPushButton("浏览...")
         browse_btn.setObjectName("secondary")
@@ -134,18 +170,29 @@ class LiveLogPanel(QWidget):
 
         self._update_platform_ui()
 
+    def _log_limits(self) -> tuple[int, int]:
+        return self.duration_spin.value() * 60, self.size_spin.value()
+
+    def _ios_use_syslog(self) -> bool:
+        return self.ios_source_combo.currentIndex() == 1
+
+    def on_platform_save_dir(self):
+        self.save_dir_edit.setText(self.state.get_platform_save_dir())
+
     def _on_device_changed(self, _serial):
+        self.on_platform_save_dir()
         self.on_package_changed()
         self._update_platform_ui()
 
     def _update_platform_ui(self):
         ios = self.state.is_ios()
         self._set_row_visible(self.pid_row, not ios)
+        self._set_row_visible(self.ios_source_row, ios)
         self._set_row_visible(self.ios_filter_row, ios)
         if ios:
             self.status_label.setText(
-                "iOS 实时读取 App 沙盒 HbLogs（与「App 沙盒日志」同源）。"
-                "请在顶部填写 Bundle ID（如 com.hb.jackery），然后点击「开始捕获」。"
+                "iOS 默认读取 App 沙盒 HbLogs（业务日志）。"
+                "若需系统级日志可切换为「系统 syslog」。"
             )
         else:
             self.status_label.setText("选择应用包名后点击「刷新 PID」，再开始捕获实时 logcat。")
@@ -165,7 +212,6 @@ class LiveLogPanel(QWidget):
         if self.state.is_ios():
             pkg = self.get_package().strip()
             if pkg:
-                from core.config import normalize_ios_bundle_id
                 self.ios_filter_edit.setPlaceholderText(
                     f"可选关键词过滤（当前 App: {normalize_ios_bundle_id(pkg)}）"
                 )
@@ -180,7 +226,7 @@ class LiveLogPanel(QWidget):
         )
         if d:
             self.save_dir_edit.setText(d)
-            self.state.config.set("save_dir", d)
+            self.state.set_platform_save_dir(d)
 
     def refresh_pid(self):
         if not self.state.is_current_ready() or self.state.is_ios():
@@ -211,17 +257,28 @@ class LiveLogPanel(QWidget):
             QMessageBox.warning(self, "提示", "当前没有可用设备。")
             return
         pkg = self.get_package().strip()
+        max_dur, max_mb = self._log_limits()
+        self.state.config.set("log_max_duration_sec", max_dur)
+        self.state.config.set("log_max_file_mb", max_mb)
+
         if self.state.is_ios():
             bundle_id = pkg
             if not bundle_id:
                 QMessageBox.warning(self, "提示", "请先在顶部填写 Bundle ID（例如 com.hb.jackery）。")
                 return
-            from core.config import normalize_ios_bundle_id
-
             bundle_id = normalize_ios_bundle_id(bundle_id)
             keyword = self.ios_filter_edit.text().strip()
             self.state.config.set("last_ios_bundle_id", bundle_id)
-            self._begin_ios_app_log(bundle_id, keyword)
+            src = "syslog" if self._ios_use_syslog() else "hblogs"
+            self.state.config.set("ios_log_source", src)
+            if self._ios_use_syslog():
+                self._begin_ios_syslog(bundle_id, keyword, max_dur, max_mb)
+            else:
+                log_dirs = None
+                profile = self.get_profile() if self.get_profile else None
+                if profile:
+                    log_dirs = profile.ios_log_dirs
+                self._begin_ios_hblogs(bundle_id, keyword, log_dirs, max_dur, max_mb)
             return
 
         if not pkg:
@@ -232,7 +289,7 @@ class LiveLogPanel(QWidget):
         if not save_dir:
             QMessageBox.warning(self, "提示", "请先选择日志保存目录。")
             return
-        self.state.config.set("save_dir", save_dir)
+        self.state.set_platform_save_dir(save_dir)
         serial = self.state.current_serial
         backend = self.state.get_backend()
 
@@ -259,7 +316,7 @@ class LiveLogPanel(QWidget):
                     self.start_btn.setEnabled(True)
                     self.status_label.setText("已取消。")
                     return
-            self._begin_logcat(serial, pkg, pid)
+            self._begin_logcat(serial, pkg, pid, max_dur, max_mb)
 
         def on_err(err):
             self.start_btn.setEnabled(True)
@@ -273,40 +330,73 @@ class LiveLogPanel(QWidget):
         safe = identifier.replace("/", "_").replace(":", "_") or "app"
         return os.path.join(self.save_dir_edit.text().strip(), f"{safe}_{ts}.log")
 
-    def _begin_logcat(self, serial: str, pkg: str, pid: Optional[str]):
+    def _begin_logcat(
+        self, serial: str, pkg: str, pid: Optional[str], max_dur: int, max_mb: int
+    ):
         level = LEVEL_CODES[self.level_combo.currentIndex()]
         local_path = self._log_filename(pkg)
         backend = self.state.get_backend()
+        self._prepare_capture_ui(local_path)
 
-        self.log_view.clear()
-        self._line_count = 0
-        self._start_time = time.time()
-        self.timer.start()
-        self.progress.setRange(0, 0)
-        self.progress.setFormat("捕获中...")
-        self.stop_btn.setEnabled(True)
-        self.open_dir_btn.setEnabled(False)
-        self._last_local_path = local_path
+        self.worker = LogcatWorker(
+            backend, serial, pid, level, local_path, max_dur, max_mb
+        )
+        self._wire_worker()
 
-        self.worker = LogcatWorker(backend, serial, pid, level, local_path)
-        s = self.worker.signals
-        s.line.connect(self._on_log_line)
-        s.status.connect(self.status_label.setText)
-        s.finished.connect(self._on_capture_finished)
-        s.failed.connect(self._on_capture_failed)
-        self.capturing = True
-        threading.Thread(target=self.worker.run, daemon=True).start()
-
-    def _begin_ios_app_log(self, bundle_id: str, keyword: str):
+    def _begin_ios_hblogs(
+        self,
+        bundle_id: str,
+        keyword: str,
+        log_dirs: list[str] | None,
+        max_dur: int,
+        max_mb: int,
+    ):
         save_dir = self.save_dir_edit.text().strip()
         if not save_dir:
             QMessageBox.warning(self, "提示", "请先选择日志保存目录。")
             return
-        self.state.config.set("save_dir", save_dir)
+        self.state.set_platform_save_dir(save_dir)
         serial = self.state.current_serial
         backend = self.state.get_backend()
         local_path = self._log_filename(bundle_id)
+        self._prepare_capture_ui(local_path)
 
+        self.worker = HbLogsWorker(
+            backend,
+            serial,
+            bundle_id,
+            keyword,
+            local_path,
+            log_dirs=log_dirs,
+            max_duration_sec=max_dur,
+            max_file_mb=max_mb,
+        )
+        self._wire_worker()
+
+    def _begin_ios_syslog(
+        self, filter_text: str, keyword: str, max_dur: int, max_mb: int
+    ):
+        save_dir = self.save_dir_edit.text().strip()
+        if not save_dir:
+            QMessageBox.warning(self, "提示", "请先选择日志保存目录。")
+            return
+        self.state.set_platform_save_dir(save_dir)
+        serial = self.state.current_serial
+        backend = self.state.get_backend()
+        local_path = self._log_filename(filter_text + "_syslog")
+        self._prepare_capture_ui(local_path)
+
+        self.worker = IosSyslogWorker(
+            backend,
+            serial,
+            keyword or filter_text,
+            local_path,
+            max_duration_sec=max_dur,
+            max_file_mb=max_mb,
+        )
+        self._wire_worker()
+
+    def _prepare_capture_ui(self, local_path: str):
         self.log_view.clear()
         self._line_count = 0
         self._start_time = time.time()
@@ -316,14 +406,15 @@ class LiveLogPanel(QWidget):
         self.stop_btn.setEnabled(True)
         self.open_dir_btn.setEnabled(False)
         self._last_local_path = local_path
+        self.capturing = True
 
-        self.worker = SyslogWorker(backend, serial, bundle_id, keyword, local_path)
+    def _wire_worker(self):
         s = self.worker.signals
         s.line.connect(self._on_log_line)
         s.status.connect(self.status_label.setText)
         s.finished.connect(self._on_capture_finished)
         s.failed.connect(self._on_capture_failed)
-        self.capturing = True
+        self.start_btn.setEnabled(False)
         threading.Thread(target=self.worker.run, daemon=True).start()
 
     def _on_log_line(self, line: str):
@@ -338,7 +429,17 @@ class LiveLogPanel(QWidget):
             return
         elapsed = int(time.time() - self._start_time)
         mins, secs = divmod(elapsed, 60)
-        self.status_label.setText(f"捕获中... {mins:02d}:{secs:02d}，已捕获 {self._line_count} 行")
+        max_mins = self.duration_spin.value()
+        remain = max(0, max_mins * 60 - elapsed)
+        rm, rs = divmod(remain, 60)
+        size_mb = 0
+        path = getattr(self, "_last_local_path", "")
+        if path and os.path.isfile(path):
+            size_mb = os.path.getsize(path) / (1024 * 1024)
+        self.status_label.setText(
+            f"捕获中 {mins:02d}:{secs:02d}，剩余 {rm:02d}:{rs:02d}，"
+            f"文件 {size_mb:.1f}/{self.size_spin.value()} MB，{self._line_count} 行"
+        )
 
     def _stop_capture(self):
         if self.worker:
@@ -346,7 +447,9 @@ class LiveLogPanel(QWidget):
             self.status_label.setText("正在停止...")
             self.worker.stop()
 
-    def _on_capture_finished(self, line_count: int, elapsed: float, local_path: str):
+    def _on_capture_finished(
+        self, line_count: int, elapsed: float, local_path: str, stop_reason: str = ""
+    ):
         self.capturing = False
         self.timer.stop()
         self.start_btn.setEnabled(True)
@@ -355,7 +458,10 @@ class LiveLogPanel(QWidget):
         self.progress.setValue(1)
         self.progress.setFormat("已完成")
         self.open_dir_btn.setEnabled(True)
-        self.status_label.setText(f"捕获结束，共 {line_count} 行，用时 {elapsed:.1f} 秒。")
+        reason = f"（{stop_reason}）" if stop_reason and stop_reason != "用户停止" else ""
+        self.status_label.setText(
+            f"捕获结束{reason}，共 {line_count} 行，用时 {elapsed:.1f} 秒。"
+        )
         self.last_file_label.setText(f"日志文件：{local_path}")
 
     def _on_capture_failed(self, message: str):
@@ -367,7 +473,19 @@ class LiveLogPanel(QWidget):
         self.progress.setValue(0)
         self.progress.setFormat("出错")
         self.status_label.setText(f"错误：{message}")
-        QMessageBox.warning(self, "捕获失败", message)
+        if "配对" in message or "183" in message or "信任" in message:
+            reply = QMessageBox.question(
+                self,
+                "捕获失败",
+                f"{message}\n\n是否打开 iOS 配对引导向导？",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if reply == QMessageBox.Yes:
+                open_ios_pairing_wizard(
+                    self.state, self.state.current_serial or "", self
+                )
+        else:
+            QMessageBox.warning(self, "捕获失败", message)
 
     def _open_last_dir(self):
         path = getattr(self, "_last_local_path", None)

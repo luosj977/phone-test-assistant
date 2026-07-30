@@ -21,6 +21,10 @@ class DeviceBar(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         layout.addWidget(QLabel("当前设备："))
+        self.platform_badge = QLabel("")
+        self.platform_badge.setObjectName("platformBadge")
+        self.platform_badge.setFixedWidth(72)
+        layout.addWidget(self.platform_badge)
         self.device_combo = QComboBox()
         self.device_combo.setMinimumWidth(420)
         self.device_combo.currentIndexChanged.connect(self._on_combo_changed)
@@ -84,6 +88,7 @@ class DeviceBar(QWidget):
         self.device_combo.blockSignals(False)
 
         self.wireless_btn.setEnabled(not self.state.is_ios())
+        self._update_platform_badge()
 
         if not devices:
             self.status_label.setText("未检测到设备，请检查 USB 连接或使用无线连接")
@@ -110,6 +115,7 @@ class DeviceBar(QWidget):
         self.state.set_current_device(serial, platform)
         dev = self.state.get_current_device()
         self.wireless_btn.setEnabled(not self.state.is_ios())
+        self._update_platform_badge()
         if dev:
             if dev.state == "device":
                 self.status_label.setText(f"已就绪 ({dev.platform_label} · {dev.conn_type_label})")
@@ -118,6 +124,20 @@ class DeviceBar(QWidget):
                 self.status_label.setText(dev.state_label)
                 self.status_label.setObjectName("statusWarn")
             self._restyle()
+
+    def _update_platform_badge(self):
+        dev = self.state.get_current_device()
+        if not dev:
+            self.platform_badge.setText("")
+            self.platform_badge.setProperty("platform", "")
+        elif dev.platform == "ios":
+            self.platform_badge.setText("iOS")
+            self.platform_badge.setProperty("platform", "ios")
+        else:
+            self.platform_badge.setText("Android")
+            self.platform_badge.setProperty("platform", "android")
+        self.platform_badge.style().unpolish(self.platform_badge)
+        self.platform_badge.style().polish(self.platform_badge)
 
     def _open_wireless_dialog(self):
         dlg = WirelessDialog(self.state, self)

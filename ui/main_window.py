@@ -29,9 +29,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.device_bar)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(MediaTab(self.state), "截图 / 录屏")
-        self.tabs.addTab(LogTab(self.state), "应用日志")
-        self.tabs.addTab(SettingsTab(self.state), "设置")
+        self.media_tab = MediaTab(self.state)
+        self.log_tab = LogTab(self.state)
+        self.settings_tab = SettingsTab(self.state)
+        self.tabs.addTab(self.media_tab, "截图 / 录屏")
+        self.tabs.addTab(self.log_tab, "应用日志")
+        self.tabs.addTab(self.settings_tab, "设置")
         layout.addWidget(self.tabs, 1)
 
     def refresh_devices(self):

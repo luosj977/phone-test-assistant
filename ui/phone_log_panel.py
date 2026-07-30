@@ -57,10 +57,17 @@ class LogFileRow(QWidget):
 
 
 class PhoneLogPanel(QWidget):
-    def __init__(self, state: AppState, get_package: Callable[[], str], parent=None):
+    def __init__(
+        self,
+        state: AppState,
+        get_package: Callable[[], str],
+        get_profile: Callable[[], object] | None = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self.state = state
         self.get_package = get_package
+        self.get_profile = get_profile
         self._tasks = []
         self._rows: dict[str, LogFileRow] = {}
         self.worker: PullWorker | None = None
@@ -151,6 +158,9 @@ class PhoneLogPanel(QWidget):
         raw = self.get_package().strip() if self.state.is_ios() else ""
         return normalize_ios_bundle_id(raw) if raw else ""
 
+    def set_extra_paths(self, paths: list[str]):
+        self.extra_paths_edit.setText(",".join(paths))
+
     def on_package_changed(self):
         pass
 
@@ -178,6 +188,10 @@ class PhoneLogPanel(QWidget):
             return
         serial = self.state.current_serial
         extra = self._extra_paths()
+        profile = self.get_profile() if self.get_profile else None
+        if profile and self.state.is_ios():
+            ios_dirs = profile.extra_log_paths_for_platform("ios")
+            extra = list(dict.fromkeys(ios_dirs + extra))
         self.refresh_logs_btn.setEnabled(False)
         self.status_label.setText(f"正在扫描 {pkg} 的日志文件...")
         task = run_async(

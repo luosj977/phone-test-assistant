@@ -118,5 +118,21 @@ QLabel#statusWarn { color: #e37400; font-weight: 600; }
 QLabel#statusErr { color: #d93025; font-weight: 600; }
 QLabel#hint { color: #5f6368; font-size: 12px; }
 
+QLabel#platformBadge {
+    font-weight: 700;
+    font-size: 12px;
+    padding: 4px 8px;
+    border-radius: 4px;
+    qproperty-alignment: AlignCenter;
+}
+QLabel#platformBadge[platform="android"] {
+    background: #e6f4ea;
+    color: #188038;
+}
+QLabel#platformBadge[platform="ios"] {
+    background: #e8f0fe;
+    color: #1a73e8;
+}
+
 QCheckBox { spacing: 6px; }
 """

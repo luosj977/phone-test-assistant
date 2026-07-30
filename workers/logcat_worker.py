@@ -8,12 +8,13 @@ from typing import Optional
 from PySide6.QtCore import QObject, Signal
 
 from core.device_backend import DeviceBackend
+from workers.log_capture_limits import LogCaptureLimits
 
 
 class LogcatWorkerSignals(QObject):
     line = Signal(str)
     status = Signal(str)
-    finished = Signal(int, float, str)   # line_count, elapsed_s, local_path
+    finished = Signal(int, float, str, str)
     failed = Signal(str)
 
 
@@ -25,12 +26,16 @@ class LogcatWorker:
         pid: Optional[str],
         level: str,
         local_path: str,
+        max_duration_sec: int = 0,
+        max_file_mb: int = 0,
     ):
         self.backend = backend
         self.serial = serial
         self.pid = pid
         self.level = level
         self.local_path = local_path
+        self.max_duration_sec = max_duration_sec
+        self.max_file_mb = max_file_mb
         self.signals = LogcatWorkerSignals()
         self._stop = False
         self._proc = None
@@ -58,19 +63,32 @@ class LogcatWorker:
 
         line_count = 0
         start_time = time.time()
+        stop_reason = "用户停止"
+        limits = LogCaptureLimits(
+            self.max_duration_sec,
+            self.max_file_mb,
+            lambda: self._stop,
+            self.local_path,
+        )
         self.signals.status.emit("正在捕获日志...")
         try:
             with open(self.local_path, "w", encoding="utf-8", errors="replace") as f:
                 for raw_line in self._proc.stdout:
-                    if self._stop:
+                    if limits.should_stop():
+                        stop_reason = limits.stop_reason or stop_reason
                         break
                     line = raw_line.rstrip("\n")
                     f.write(line + "\n")
                     f.flush()
                     line_count += 1
                     self.signals.line.emit(line)
+                    hit, reason = limits.check_after_line()
+                    if hit:
+                        stop_reason = reason
+                        break
         except Exception as exc:  # noqa: BLE001
             self.signals.failed.emit(f"日志写入异常：{exc}")
+            return
         finally:
             if self._proc and self._proc.poll() is None:
                 try:
@@ -83,4 +101,4 @@ class LogcatWorker:
                         pass
 
         elapsed = time.time() - start_time
-        self.signals.finished.emit(line_count, elapsed, self.local_path)
+        self.signals.finished.emit(line_count, elapsed, self.local_path, stop_reason)

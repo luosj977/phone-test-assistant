@@ -1,4 +1,4 @@
-"""设置标签页：配置 adb、iOS 环境、默认保存目录等。"""
+"""设置标签页：配置 adb、iOS 环境、App Profile、默认保存目录等。"""
 from __future__ import annotations
 
 import os
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -17,9 +18,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.config import autodetect_adb
-from core.ios_manager import ios_dependency_hint
+from core.config import autodetect_adb, read_app_version
+from core.ios_manager import check_ios_wireless_tunnel_hint, ios_dependency_hint
 from core.state import AppState
+from ui.ios_pairing_wizard import open_ios_pairing_wizard
+from ui.profile_edit_dialog import ProfileEditDialog
 from workers.async_task import run_async
 
 
@@ -63,18 +66,41 @@ class SettingsTab(QWidget):
         ios_test_btn = QPushButton("检测 iOS 环境")
         ios_test_btn.clicked.connect(self._test_ios)
         ios_test_row.addWidget(ios_test_btn)
+        wizard_btn = QPushButton("配对引导向导")
+        wizard_btn.setObjectName("secondary")
+        wizard_btn.clicked.connect(self._open_pairing_wizard)
+        ios_test_row.addWidget(wizard_btn)
         self.ios_status_label = QLabel(ios_dependency_hint())
         self.ios_status_label.setWordWrap(True)
         ios_test_row.addWidget(self.ios_status_label, 1)
         ios_form.addRow("", ios_test_row)
-        ios_hint = QLabel(
-            "若首次连接失败：请解锁 iPhone → 点「信任此电脑」→ 开启「开发者模式」。"
-            "配对记录保存在用户目录 ~/.pymobiledevice3/。"
-        )
-        ios_hint.setObjectName("hint")
-        ios_hint.setWordWrap(True)
-        ios_form.addRow("", ios_hint)
+        wireless_hint = QLabel(check_ios_wireless_tunnel_hint())
+        wireless_hint.setObjectName("hint")
+        wireless_hint.setWordWrap(True)
+        ios_form.addRow("无线（实验）：", wireless_hint)
         layout.addWidget(ios_box)
+
+        profile_box = QGroupBox("测试 App Profile")
+        profile_layout = QVBoxLayout(profile_box)
+        self.profile_list = QListWidget()
+        self.profile_list.setMaximumHeight(120)
+        profile_layout.addWidget(self.profile_list)
+        profile_btn_row = QHBoxLayout()
+        add_btn = QPushButton("新增")
+        add_btn.clicked.connect(self._add_profile)
+        edit_btn = QPushButton("编辑")
+        edit_btn.setObjectName("secondary")
+        edit_btn.clicked.connect(self._edit_profile)
+        del_btn = QPushButton("删除")
+        del_btn.setObjectName("danger")
+        del_btn.clicked.connect(self._delete_profile)
+        profile_btn_row.addWidget(add_btn)
+        profile_btn_row.addWidget(edit_btn)
+        profile_btn_row.addWidget(del_btn)
+        profile_btn_row.addStretch(1)
+        profile_layout.addLayout(profile_btn_row)
+        layout.addWidget(profile_box)
+        self._reload_profile_list()
 
         save_box = QGroupBox("默认保存目录")
         save_form = QFormLayout(save_box)
@@ -88,7 +114,7 @@ class SettingsTab(QWidget):
         save_apply_btn = QPushButton("保存")
         save_apply_btn.clicked.connect(self._save_default_dir)
         save_row.addWidget(save_apply_btn)
-        save_form.addRow("目录：", save_row)
+        save_form.addRow("通用目录：", save_row)
 
         self.recent_limit_spin = QSpinBox()
         self.recent_limit_spin.setRange(1, 100)
@@ -101,24 +127,101 @@ class SettingsTab(QWidget):
         limit_row.addWidget(apply_limit_btn)
         limit_row.addStretch(1)
         save_form.addRow("一键提取最新文件数量：", limit_row)
+
+        self.log_duration_spin = QSpinBox()
+        self.log_duration_spin.setRange(1, 720)
+        self.log_duration_spin.setSuffix(" 分钟")
+        self.log_duration_spin.setValue(
+            max(1, int(self.state.config.get("log_max_duration_sec", 1800)) // 60)
+        )
+        self.log_size_spin = QSpinBox()
+        self.log_size_spin.setRange(1, 500)
+        self.log_size_spin.setSuffix(" MB")
+        self.log_size_spin.setValue(int(self.state.config.get("log_max_file_mb", 50) or 50))
+        log_limit_btn = QPushButton("保存")
+        log_limit_btn.setObjectName("secondary")
+        log_limit_btn.clicked.connect(self._save_log_limits)
+        log_row = QHBoxLayout()
+        log_row.addWidget(QLabel("最长"))
+        log_row.addWidget(self.log_duration_spin)
+        log_row.addWidget(QLabel("文件"))
+        log_row.addWidget(self.log_size_spin)
+        log_row.addWidget(log_limit_btn)
+        log_row.addStretch(1)
+        save_form.addRow("实时日志默认上限：", log_row)
         layout.addWidget(save_box)
 
         about_box = QGroupBox("关于 / 使用说明")
         about_layout = QVBoxLayout(about_box)
+        version = read_app_version()
         about_text = QLabel(
+            f"手机测试助手 v{version}\n\n"
             "面向 IoT 项目 App 功能测试，支持 Android 与 iOS 手机：\n"
             "1. 『截图 / 录屏』：浏览或一键提取最新截图、录屏到电脑。\n"
-            "2. 『应用日志』：Android 支持 logcat 与手机日志文件；iOS 实时读取 App 沙盒 HbLogs。\n"
+            "2. 『应用日志』：Android logcat；iOS 默认 HbLogs，可切换 syslog。\n"
             "3. Android 无线连接请在顶部『无线连接管理』中配置。\n\n"
-            "依赖：\n"
-            "· Android：Android SDK Platform-Tools (adb)\n"
-            "· iOS：pip install pymobiledevice3，并安装 iTunes / Apple 移动设备驱动；手机需 USB 连接并信任此电脑。"
+            "exe 下载：GitHub Releases\n"
+            "https://github.com/luosj977/phone-test-assistant/releases"
         )
         about_text.setWordWrap(True)
         about_layout.addWidget(about_text)
         layout.addWidget(about_box)
 
         layout.addStretch(1)
+
+    def _reload_profile_list(self):
+        self.profile_list.clear()
+        for p in self.state.config.get_profiles():
+            self.profile_list.addItem(
+                f"{p.name}  ·  Android: {p.android_package or '-'}  ·  iOS: {p.ios_bundle_id or '-'}"
+            )
+
+    def _notify_log_tab(self):
+        win = self.window()
+        if win and hasattr(win, "log_tab"):
+            win.log_tab.refresh_profiles_from_settings()
+
+    def _add_profile(self):
+        dlg = ProfileEditDialog(parent=self)
+        if dlg.exec():
+            profiles = self.state.config.get_profiles()
+            profiles.append(dlg.get_profile())
+            self.state.config.set_profiles(profiles)
+            self._reload_profile_list()
+            self._notify_log_tab()
+
+    def _edit_profile(self):
+        idx = self.profile_list.currentRow()
+        profiles = self.state.config.get_profiles()
+        if idx < 0 or idx >= len(profiles):
+            QMessageBox.information(self, "提示", "请先选择一个 Profile。")
+            return
+        dlg = ProfileEditDialog(profiles[idx], parent=self)
+        if dlg.exec():
+            profiles[idx] = dlg.get_profile()
+            self.state.config.set_profiles(profiles)
+            self._reload_profile_list()
+            self._notify_log_tab()
+
+    def _delete_profile(self):
+        idx = self.profile_list.currentRow()
+        profiles = self.state.config.get_profiles()
+        if idx < 0 or idx >= len(profiles):
+            return
+        if len(profiles) <= 1:
+            QMessageBox.warning(self, "提示", "至少保留一个 Profile。")
+            return
+        name = profiles[idx].name
+        if QMessageBox.question(self, "确认", f"删除 Profile「{name}」？") != QMessageBox.Yes:
+            return
+        profiles.pop(idx)
+        self.state.config.set_profiles(profiles)
+        self._reload_profile_list()
+        self._notify_log_tab()
+
+    def _open_pairing_wizard(self):
+        serial = self.state.current_serial if self.state.is_ios() else ""
+        open_ios_pairing_wizard(self.state, serial, self)
 
     def _browse_adb(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择 adb.exe", "", "adb.exe (adb.exe);;所有文件 (*.*)")
@@ -174,6 +277,14 @@ class SettingsTab(QWidget):
             self.ios_status_label.setText(str(err))
             self.ios_status_label.setObjectName("statusErr")
             self._restyle(self.ios_status_label)
+            reply = QMessageBox.question(
+                self,
+                "iOS 检测失败",
+                f"{err}\n\n是否打开配对引导向导？",
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if reply == QMessageBox.Yes:
+                self._open_pairing_wizard()
 
         task = run_async(work, on_success=on_ok, on_error=on_err)
         self._tasks.append(task)
@@ -183,7 +294,9 @@ class SettingsTab(QWidget):
         label.style().polish(label)
 
     def _browse_save_dir(self):
-        d = QFileDialog.getExistingDirectory(self, "选择默认保存目录", self.save_dir_edit.text() or os.path.expanduser("~"))
+        d = QFileDialog.getExistingDirectory(
+            self, "选择默认保存目录", self.save_dir_edit.text() or os.path.expanduser("~")
+        )
         if d:
             self.save_dir_edit.setText(d)
 
@@ -197,3 +310,8 @@ class SettingsTab(QWidget):
     def _save_recent_limit(self):
         self.state.config.set("recent_media_limit", self.recent_limit_spin.value())
         QMessageBox.information(self, "已保存", "一键提取数量已更新。")
+
+    def _save_log_limits(self):
+        self.state.config.set("log_max_duration_sec", self.log_duration_spin.value() * 60)
+        self.state.config.set("log_max_file_mb", self.log_size_spin.value())
+        QMessageBox.information(self, "已保存", "实时日志默认上限已更新。")

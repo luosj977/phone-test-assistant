@@ -118,7 +118,7 @@ class MediaTab(QWidget):
 
         save_row = QHBoxLayout()
         save_row.addWidget(QLabel("保存到本地："))
-        self.save_dir_edit = QLineEdit(self.state.config.get("save_dir", ""))
+        self.save_dir_edit = QLineEdit(self.state.get_platform_save_dir())
         save_row.addWidget(self.save_dir_edit, 1)
         browse_btn = QPushButton("浏览...")
         browse_btn.setObjectName("secondary")
@@ -183,6 +183,7 @@ class MediaTab(QWidget):
             self.thumb_loader.set_backend(self.state.get_backend(), dev.serial)
             self._rebuild_quick_buttons()
             self.current_path = self._default_path()
+            self.save_dir_edit.setText(self.state.get_platform_save_dir())
             self.navigate_to(self.current_path)
 
     def _current_type_filter(self):
@@ -315,7 +316,7 @@ class MediaTab(QWidget):
         d = QFileDialog.getExistingDirectory(self, "选择保存目录", self.save_dir_edit.text() or os.path.expanduser("~"))
         if d:
             self.save_dir_edit.setText(d)
-            self.state.config.set("save_dir", d)
+            self.state.set_platform_save_dir(d)
 
     def _checked_paths(self) -> list[str]:
         paths = []
@@ -379,7 +380,7 @@ class MediaTab(QWidget):
             QMessageBox.warning(self, "提示", "请先选择本地保存目录。")
             return
         os.makedirs(save_dir, exist_ok=True)
-        self.state.config.set("save_dir", save_dir)
+        self.state.set_platform_save_dir(save_dir)
         dev = self.state.get_current_device()
 
         self.worker = PullWorker(self.state.get_backend(), dev, paths, save_dir)
