@@ -17,12 +17,12 @@ DEFAULTS: Dict[str, Any] = {
     "auto_refresh_devices": True,
     "recent_media_limit": 10,
     "last_android_package": "",
-    "last_ios_bundle_id": "com.hb.jackery",
-    "last_selected_profile": "Jackery",
+    "last_ios_bundle_id": "",
+    "last_selected_profile": "示例 App",
     "app_profiles": None,
     "log_max_duration_sec": 1800,
     "log_max_file_mb": 50,
-    "ios_log_source": "hblogs",
+    "ios_log_source": "sandbox",
 }
 
 
@@ -37,14 +37,8 @@ def _config_path() -> str:
     return os.path.join(_config_dir(), "config.json")
 
 
-IOS_BUNDLE_ALIASES = {
-    "com.hbxn.jackery": "com.hb.jackery",
-}
-
-
 def normalize_ios_bundle_id(bundle_id: str) -> str:
-    bundle_id = (bundle_id or "").strip()
-    return IOS_BUNDLE_ALIASES.get(bundle_id, bundle_id)
+    return (bundle_id or "").strip()
 
 
 def default_save_dir() -> str:

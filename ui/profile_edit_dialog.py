@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from core.app_profiles import AppProfile
+from core.app_profiles import AppProfile, DEFAULT_IOS_LOG_DIRS
 
 
 class ProfileEditDialog(QDialog):
@@ -44,6 +44,6 @@ class ProfileEditDialog(QDialog):
             name=self.name_edit.text().strip() or "未命名",
             android_package=self.android_pkg_edit.text().strip(),
             ios_bundle_id=self.ios_bundle_edit.text().strip(),
-            ios_log_dirs=split_paths(self.ios_dirs_edit.text()) or ["/Library/Caches/HbLogs"],
+            ios_log_dirs=split_paths(self.ios_dirs_edit.text()) or list(DEFAULT_IOS_LOG_DIRS),
             android_extra_log_paths=split_paths(self.android_paths_edit.text()),
         )

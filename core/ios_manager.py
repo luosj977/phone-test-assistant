@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, List, Literal, Optional
 
 from .adb_manager import IMAGE_EXTS, LOG_EXTS, VIDEO_EXTS, guess_file_type
+from .app_profiles import DEFAULT_IOS_LOG_DIRS
 from .config import normalize_ios_bundle_id
 from .device_backend import DeviceError, MediaKind
 from .models import AppPackage, Device, RemoteEntry, RemoteFile
@@ -130,7 +131,7 @@ def _translate_ios_error(exc: Exception) -> DeviceError:
     return DeviceError(text)
 
 
-IOS_DEFAULT_LOG_DIRS = ["/Library/Caches/HbLogs"]
+IOS_DEFAULT_LOG_DIRS = list(DEFAULT_IOS_LOG_DIRS)
 IOS_APP_LOG_POLL_INTERVAL = 0.8
 IOS_APP_LOG_INITIAL_TAIL_BYTES = 64 * 1024
 
@@ -176,7 +177,7 @@ async def _tail_app_log_files(
     count = 0
     target = entries[0]
     if active_path != target.full_path:
-        line_cb(f"--- 监听 HbLogs: {target.full_path} ---")
+        line_cb(f"--- 监听沙盒日志: {target.full_path} ---")
         active_path = target.full_path
 
     for entry in entries[:2]:
@@ -210,9 +211,7 @@ async def _open_house_arrest(serial: str, bundle_id: str):
     except Exception as exc:  # noqa: BLE001
         msg = str(exc)
         if "No app with bundle id" in msg or "not found" in msg.lower():
-            hint = f"未找到 Bundle ID「{bundle_id}」。"
-            if "jackery" in bundle_id.lower():
-                hint += " Jackery 正确 ID 为 com.hb.jackery（不是 com.hbxn.jackery）。"
+            hint = f"未找到 Bundle ID「{bundle_id}」。请确认 App 已安装且 Bundle ID 与 Xcode/安装包一致。"
             raise DeviceError(hint) from exc
         raise
 
@@ -597,7 +596,7 @@ class IosBackend:
     ) -> int:
         bundle_id = normalize_ios_bundle_id(bundle_id)
         if not bundle_id:
-            raise DeviceError("请填写 Bundle ID（例如 com.hb.jackery）。")
+            raise DeviceError("请填写 Bundle ID（例如 com.example.app）。")
 
         async def inner():
             roots = list(log_dirs or IOS_DEFAULT_LOG_DIRS)

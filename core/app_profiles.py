@@ -1,17 +1,14 @@
-"""可配置的 IoT App 测试 Profile（包名 / Bundle ID / 日志路径）。"""
+"""可配置的 App 测试 Profile（包名 / Bundle ID / 日志路径）。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
-_IOS_BUNDLE_ALIASES = {
-    "com.hbxn.jackery": "com.hb.jackery",
-}
+DEFAULT_IOS_LOG_DIRS = ["/Library/Caches/Logs"]
 
 
 def normalize_ios_bundle_id(bundle_id: str) -> str:
-    bundle_id = (bundle_id or "").strip()
-    return _IOS_BUNDLE_ALIASES.get(bundle_id, bundle_id)
+    return (bundle_id or "").strip()
 
 
 @dataclass
@@ -19,7 +16,7 @@ class AppProfile:
     name: str
     android_package: str = ""
     ios_bundle_id: str = ""
-    ios_log_dirs: List[str] = field(default_factory=lambda: ["/Library/Caches/HbLogs"])
+    ios_log_dirs: List[str] = field(default_factory=lambda: list(DEFAULT_IOS_LOG_DIRS))
     android_extra_log_paths: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -37,7 +34,7 @@ class AppProfile:
             name=str(data.get("name", "") or "未命名"),
             android_package=str(data.get("android_package", "") or ""),
             ios_bundle_id=normalize_ios_bundle_id(str(data.get("ios_bundle_id", "") or "")),
-            ios_log_dirs=list(data.get("ios_log_dirs") or ["/Library/Caches/HbLogs"]),
+            ios_log_dirs=list(data.get("ios_log_dirs") or list(DEFAULT_IOS_LOG_DIRS)),
             android_extra_log_paths=list(data.get("android_extra_log_paths") or []),
         )
 
@@ -54,9 +51,10 @@ class AppProfile:
 
 DEFAULT_PROFILES: List[Dict[str, Any]] = [
     AppProfile(
-        name="Jackery",
-        ios_bundle_id="com.hb.jackery",
-        ios_log_dirs=["/Library/Caches/HbLogs"],
+        name="示例 App",
+        android_package="com.example.app",
+        ios_bundle_id="com.example.app",
+        ios_log_dirs=list(DEFAULT_IOS_LOG_DIRS),
     ).to_dict(),
 ]
 

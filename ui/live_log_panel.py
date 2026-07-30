@@ -1,4 +1,4 @@
-"""实时日志捕获子页：Android logcat / iOS HbLogs 或 syslog，滚动显示并保存到本地。"""
+"""实时日志捕获子页：Android logcat / iOS 沙盒日志或 syslog，滚动显示并保存到本地。"""
 from __future__ import annotations
 
 import os
@@ -35,7 +35,7 @@ from workers.syslog_worker import HbLogsWorker, IosSyslogWorker
 
 LEVELS = ["V (全部)", "D (调试)", "I (信息)", "W (警告)", "E (错误)"]
 LEVEL_CODES = ["V", "D", "I", "W", "E"]
-IOS_LOG_SOURCES = ["HbLogs（推荐，业务日志）", "系统 syslog（备用）"]
+IOS_LOG_SOURCES = ["App 沙盒日志（推荐）", "系统 syslog（备用）"]
 
 
 class LiveLogPanel(QWidget):
@@ -89,7 +89,9 @@ class LiveLogPanel(QWidget):
         self.ios_source_row.addWidget(QLabel("iOS 日志来源："))
         self.ios_source_combo = QComboBox()
         self.ios_source_combo.addItems(IOS_LOG_SOURCES)
-        saved_src = self.state.config.get("ios_log_source", "hblogs")
+        saved_src = self.state.config.get("ios_log_source", "sandbox")
+        if saved_src == "hblogs":
+            saved_src = "sandbox"
         self.ios_source_combo.setCurrentIndex(1 if saved_src == "syslog" else 0)
         self.ios_source_row.addWidget(self.ios_source_combo, 1)
         layout.addLayout(self.ios_source_row)
@@ -191,8 +193,7 @@ class LiveLogPanel(QWidget):
         self._set_row_visible(self.ios_filter_row, ios)
         if ios:
             self.status_label.setText(
-                "iOS 默认读取 App 沙盒 HbLogs（业务日志）。"
-                "若需系统级日志可切换为「系统 syslog」。"
+                "iOS 默认读取 App 沙盒日志。若需系统级日志可切换为「系统 syslog」。"
             )
         else:
             self.status_label.setText("选择应用包名后点击「刷新 PID」，再开始捕获实时 logcat。")
@@ -264,12 +265,12 @@ class LiveLogPanel(QWidget):
         if self.state.is_ios():
             bundle_id = pkg
             if not bundle_id:
-                QMessageBox.warning(self, "提示", "请先在顶部填写 Bundle ID（例如 com.hb.jackery）。")
+                QMessageBox.warning(self, "提示", "请先在顶部填写 Bundle ID（例如 com.example.app）。")
                 return
             bundle_id = normalize_ios_bundle_id(bundle_id)
             keyword = self.ios_filter_edit.text().strip()
             self.state.config.set("last_ios_bundle_id", bundle_id)
-            src = "syslog" if self._ios_use_syslog() else "hblogs"
+            src = "syslog" if self._ios_use_syslog() else "sandbox"
             self.state.config.set("ios_log_source", src)
             if self._ios_use_syslog():
                 self._begin_ios_syslog(bundle_id, keyword, max_dur, max_mb)

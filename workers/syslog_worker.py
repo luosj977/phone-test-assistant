@@ -1,4 +1,4 @@
-"""iOS 实时日志 Worker：HbLogs 沙盒 tail 与系统 syslog。"""
+"""iOS 实时日志 Worker：App 沙盒日志 tail 与系统 syslog。"""
 from __future__ import annotations
 
 import os
@@ -18,7 +18,7 @@ class LiveLogWorkerSignals(QObject):
 
 
 class HbLogsWorker:
-    """App 沙盒 HbLogs 实时 tail。"""
+    """App 沙盒日志文件实时 tail。"""
 
     def __init__(
         self,
@@ -61,7 +61,7 @@ class HbLogsWorker:
             lambda: self._stop,
             self.local_path,
         )
-        self.signals.status.emit(f"正在实时读取 {self.bundle_id} 的 HbLogs...")
+        self.signals.status.emit(f"正在实时读取 {self.bundle_id} 的沙盒日志...")
 
         try:
             with open(self.local_path, "w", encoding="utf-8", errors="replace") as f:

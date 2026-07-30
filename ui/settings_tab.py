@@ -158,7 +158,7 @@ class SettingsTab(QWidget):
             f"手机测试助手 v{version}\n\n"
             "面向 IoT 项目 App 功能测试，支持 Android 与 iOS 手机：\n"
             "1. 『截图 / 录屏』：浏览或一键提取最新截图、录屏到电脑。\n"
-            "2. 『应用日志』：Android logcat；iOS 默认 HbLogs，可切换 syslog。\n"
+            "2. 『应用日志』：Android logcat；iOS 默认 App 沙盒日志，可切换 syslog。\n"
             "3. Android 无线连接请在顶部『无线连接管理』中配置。\n\n"
             "exe 下载：GitHub Releases\n"
             "https://github.com/luosj977/phone-test-assistant/releases"

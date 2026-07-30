@@ -1,6 +1,6 @@
 # 手机测试助手
 
-一款 Windows 桌面工具，面向 **IoT 项目 App 功能测试**，帮助测试人员从 Android / iOS 手机快速提取 **日志、截图、录屏**。
+一款 Windows 桌面工具，面向 **移动 App 功能测试**，帮助测试人员从 Android / iOS 手机快速提取 **日志、截图、录屏**。
 
 ## 下载（推荐）
 
@@ -23,14 +23,14 @@
 - **配对引导向导**：设置页或捕获失败时可打开分步配对检测。
 - **截图 / 录屏**：通过 AFC 访问相册 `/DCIM`，支持一键提取最新文件。
 - **应用日志**：
-  - **默认 HbLogs**：App 沙盒业务日志实时 tail（Jackery 等同源）。
+  - **默认 App 沙盒日志**：通过 HouseArrest 实时 tail 沙盒内日志文件。
   - **备用 syslog**：可切换为系统 syslog，按关键词过滤。
   - **App 沙盒日志 Tab**：扫描/查看/提取沙盒 `.log` 文件。
 - **无线（实验）**：iOS 17+ 需管理员 tunnel，当前以 USB 为主。
 
 ### 多 App Profile
 
-在 **设置 → 测试 App Profile** 中配置多个 IoT App（Android 包名、iOS Bundle ID、日志路径），在 **应用日志** 顶部下拉切换。
+在 **设置 → 测试 App Profile** 中配置被测 App（Android 包名、iOS Bundle ID、沙盒日志目录等），在 **应用日志** 顶部下拉切换。内置「示例 App」仅为占位，请按实际项目填写。
 
 ## 环境要求
 
@@ -62,8 +62,8 @@ build.bat
 ## 发布新版本
 
 ```powershell
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.1.1
+git push origin v1.1.1
 ```
 
 GitHub Actions 将自动打包 exe 并创建 Release。
@@ -71,7 +71,7 @@ GitHub Actions 将自动打包 exe 并创建 Release。
 ## 典型测试流程
 
 1. USB 连接手机，顶部确认设备已就绪（Android / iOS 可同时连接，下拉切换）。
-2. 选择 **测试 App Profile** 或输入包名/Bundle ID。
+2. 在 **设置** 中配置 **测试 App Profile**（包名/Bundle ID/日志路径），或在应用日志页选择 Profile。
 3. **应用日志** → 开始捕获 → 达到时长/大小上限或手动停止。
 4. **截图 / 录屏** → 一键提取最新文件。
 
@@ -88,7 +88,7 @@ AdbWirelessTool/
 │   └── ...
 ├── workers/
 │   ├── logcat_worker.py
-│   └── syslog_worker.py     # HbLogsWorker + IosSyslogWorker
+│   └── syslog_worker.py     # 沙盒日志 Worker + IosSyslogWorker
 └── ui/
     ├── ios_pairing_wizard.py
     ├── log_tab.py

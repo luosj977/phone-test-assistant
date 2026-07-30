@@ -143,10 +143,9 @@ class PhoneLogPanel(QWidget):
     def _on_device_changed(self, _serial):
         ios = self.state.is_ios()
         if ios:
-            self.extra_paths_edit.setPlaceholderText("可选，例如 /Library/Caches/HbLogs")
+            self.extra_paths_edit.setPlaceholderText("可选，例如 /Library/Caches/Logs")
             self.status_label.setText(
-                "iOS 通过 App 沙盒读取日志（默认扫描 /Library/Caches/HbLogs）。"
-                "Jackery 正确 Bundle ID：com.hb.jackery（注意不是 com.hbxn.jackery）"
+                "iOS 通过 App 沙盒读取日志。请在 Profile 或上方填写 Bundle ID 与日志目录。"
             )
         else:
             self.extra_paths_edit.setPlaceholderText("例如 /sdcard/MyApp/logs")
