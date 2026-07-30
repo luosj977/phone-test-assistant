@@ -1,0 +1,717 @@
+"""iOS 设备后端：基于 pymobiledevice3 的 AFC 文件访问与 syslog。"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import plistlib
+import subprocess
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, List, Literal, Optional
+
+from .adb_manager import IMAGE_EXTS, LOG_EXTS, VIDEO_EXTS, guess_file_type
+from .config import normalize_ios_bundle_id
+from .device_backend import DeviceError, MediaKind
+from .models import AppPackage, Device, RemoteEntry, RemoteFile
+
+IOS_AVAILABLE = False
+IOS_IMPORT_ERROR = ""
+
+try:
+    from pymobiledevice3.exceptions import MuxException, NotPairedError
+    from pymobiledevice3.lockdown import LockdownClient, create_using_usbmux
+    from pymobiledevice3.services.afc import AfcService
+    from pymobiledevice3.services.house_arrest import HouseArrestService
+    from pymobiledevice3.usbmux import list_devices as usbmux_list_devices
+
+    IOS_AVAILABLE = True
+except ImportError as exc:  # pragma: no cover
+    MuxException = Exception  # type: ignore
+    NotPairedError = Exception  # type: ignore
+    IOS_IMPORT_ERROR = str(exc)
+
+
+def ios_dependency_hint() -> str:
+    if IOS_AVAILABLE:
+        return "pymobiledevice3 已安装"
+    return (
+        "未安装 pymobiledevice3，请运行：pip install \"pymobiledevice3>=4.0\"\n"
+        f"导入错误：{IOS_IMPORT_ERROR or '未知'}"
+    )
+
+
+def _pair_record_dir() -> Path:
+    return Path.home() / ".pymobiledevice3"
+
+
+def _pair_record_path(serial: str) -> Path:
+    return _pair_record_dir() / f"{serial}.plist"
+
+
+def _load_local_pair_record(serial: str) -> Optional[dict]:
+    path = _pair_record_path(serial)
+    if not path.is_file():
+        return None
+    try:
+        return plistlib.loads(path.read_bytes())
+    except (OSError, plistlib.InvalidFileException):
+        return None
+
+
+def _save_local_pair_record(serial: str, record: dict) -> None:
+    folder = _pair_record_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    _pair_record_path(serial).write_bytes(plistlib.dumps(record))
+
+
+def _run_async(coro):
+    return asyncio.run(coro)
+
+
+def _cache_root() -> str:
+    base = os.path.join(tempfile.gettempdir(), "AdbWirelessTool", "cache")
+    os.makedirs(base, exist_ok=True)
+    return base
+
+
+def _serial_cache_dir(serial: str) -> str:
+    h = hashlib.md5(serial.encode("utf-8")).hexdigest()[:12]
+    path = os.path.join(_cache_root(), h)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _mtime_from_stat(info: dict) -> float:
+    raw = info.get("st_mtime")
+    if isinstance(raw, datetime):
+        return raw.timestamp()
+    if raw is None:
+        return 0.0
+    try:
+        value = float(raw)
+        if value > 10**12:
+            return value / (10**9)
+        return value
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _size_from_stat(info: dict) -> int:
+    try:
+        return int(info.get("st_size", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _format_syslog_entry(entry) -> str:
+    ts = entry.timestamp.strftime("%Y-%m-%d %H:%M:%S") if hasattr(entry, "timestamp") else ""
+    level = getattr(getattr(entry, "level", ""), "name", str(getattr(entry, "level", "")))
+    filename = getattr(entry, "filename", "") or ""
+    pid = getattr(entry, "pid", getattr(entry, "procid", ""))
+    message = getattr(entry, "message", str(entry))
+    return f"{ts} [{level}] {filename}({pid}): {message}"
+
+
+def _translate_ios_error(exc: Exception) -> DeviceError:
+    text = str(exc)
+    if "183" in text:
+        return DeviceError(
+            "iOS 配对记录无法写入系统目录（Mux 183）。已尝试保存到用户目录。\n"
+            "若仍失败，请：1) 解锁 iPhone 并点「信任此电脑」；2) 开启开发者模式；"
+            "3) 以管理员身份运行本程序后重试。"
+        )
+    if isinstance(exc, NotPairedError):
+        return DeviceError(
+            "iPhone 尚未配对。请解锁手机，在弹出的「信任此电脑」对话框中点信任，然后点击刷新设备。"
+        )
+    return DeviceError(text)
+
+
+IOS_DEFAULT_LOG_DIRS = ["/Library/Caches/HbLogs"]
+IOS_APP_LOG_POLL_INTERVAL = 0.8
+IOS_APP_LOG_INITIAL_TAIL_BYTES = 64 * 1024
+
+
+def _feed_log_bytes(
+    path: str,
+    data: bytes,
+    buffers: dict[str, str],
+    line_cb: Callable[[str], None],
+    needle: str,
+) -> int:
+    text = buffers.get(path, "") + data.decode("utf-8", errors="replace")
+    parts = text.split("\n")
+    if text and not text.endswith("\n"):
+        buffers[path] = parts.pop()
+    else:
+        buffers[path] = ""
+    count = 0
+    for line in parts:
+        if not line.strip():
+            continue
+        if needle and needle not in line.lower():
+            continue
+        line_cb(line)
+        count += 1
+    return count
+
+
+async def _tail_app_log_files(
+    ha,
+    bundle_id: str,
+    roots: List[str],
+    offsets: dict[str, int],
+    buffers: dict[str, str],
+    active_path: Optional[str],
+    line_cb: Callable[[str], None],
+    needle: str,
+) -> tuple[int, Optional[str]]:
+    entries = await _scan_app_log_files(ha, bundle_id, roots)
+    if not entries:
+        return 0, active_path
+
+    count = 0
+    target = entries[0]
+    if active_path != target.full_path:
+        line_cb(f"--- 监听 HbLogs: {target.full_path} ---")
+        active_path = target.full_path
+
+    for entry in entries[:2]:
+        path = entry.full_path
+        try:
+            data = await ha.get_file_contents(path)
+        except Exception:  # noqa: BLE001
+            continue
+        size = len(data)
+        if path not in offsets:
+            offsets[path] = max(0, size - IOS_APP_LOG_INITIAL_TAIL_BYTES)
+        off = offsets[path]
+        if size < off:
+            off = 0
+            buffers.pop(path, None)
+            line_cb(f"--- 日志已轮转: {path} ---")
+        if size <= off:
+            offsets[path] = off
+            continue
+        count += _feed_log_bytes(path, data[off:size], buffers, line_cb, needle)
+        offsets[path] = size
+
+    return count, active_path
+
+
+async def _open_house_arrest(serial: str, bundle_id: str):
+    bundle_id = normalize_ios_bundle_id(bundle_id)
+    lockdown = await _connect_lockdown(serial)
+    try:
+        return await HouseArrestService.create(lockdown=lockdown, bundle_id=bundle_id)
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        if "No app with bundle id" in msg or "not found" in msg.lower():
+            hint = f"未找到 Bundle ID「{bundle_id}」。"
+            if "jackery" in bundle_id.lower():
+                hint += " Jackery 正确 ID 为 com.hb.jackery（不是 com.hbxn.jackery）。"
+            raise DeviceError(hint) from exc
+        raise
+
+
+async def _scan_app_log_files(ha, bundle_id: str, roots: List[str]) -> List[RemoteEntry]:
+    collected: list[tuple[float, RemoteEntry]] = []
+
+    async def walk(path: str, depth: int = 0):
+        if depth > 6:
+            return
+        try:
+            names = await ha.listdir(path)
+        except Exception:  # noqa: BLE001
+            return
+        for name in names:
+            if name in (".", ".."):
+                continue
+            full = f"{path.rstrip('/')}/{name}".replace("//", "/")
+            if path == "/":
+                full = f"/{name}"
+            try:
+                if await ha.isdir(full):
+                    await walk(full, depth + 1)
+                    continue
+                ext = os.path.splitext(name)[1].lower()
+                if ext not in LOG_EXTS:
+                    continue
+                info = await ha.stat(full)
+                size = _size_from_stat(info)
+                mtime = _mtime_from_stat(info)
+            except Exception:  # noqa: BLE001
+                continue
+            collected.append(
+                (
+                    mtime,
+                    RemoteEntry(
+                        name=name,
+                        full_path=full,
+                        is_dir=False,
+                        size=size,
+                        bundle_id=bundle_id,
+                    ),
+                )
+            )
+
+    for root in roots:
+        norm = root if root.startswith("/") else f"/{root}"
+        if await ha.isdir(norm):
+            await walk(norm)
+    collected.sort(key=lambda item: item[0], reverse=True)
+    return [entry for _, entry in collected]
+
+
+async def _connect_lockdown(serial: str) -> LockdownClient:
+    if not IOS_AVAILABLE:
+        raise DeviceError(ios_dependency_hint())
+
+    record = _load_local_pair_record(serial)
+    if record:
+        client = await create_using_usbmux(serial=serial, autopair=False, pair_record=record)
+        if client.paired:
+            return client
+
+    client = await create_using_usbmux(serial=serial, autopair=False)
+    if not client.paired:
+        try:
+            await client.pair()
+        except MuxException:
+            if client.pair_record:
+                _save_local_pair_record(serial, client.pair_record)
+                client.paired = True
+            else:
+                raise
+        if client.pair_record:
+            _save_local_pair_record(serial, client.pair_record)
+
+    if not client.paired:
+        raise DeviceError(
+            "无法与 iPhone 完成配对。请解锁手机并点「信任此电脑」，"
+            "然后在 设置 → 隐私与安全性 中开启「开发者模式」（iOS 16+）。"
+        )
+    return client
+
+
+class IosBackend:
+    platform: Literal["android", "ios"] = "ios"
+
+    def check_ready(self) -> str:
+        if not IOS_AVAILABLE:
+            raise DeviceError(ios_dependency_hint())
+        devices = self.list_devices()
+        return f"pymobiledevice3 可用（当前 USB 设备 {len(devices)} 台）"
+
+    def _with_afc(self, serial: str) -> "AfcService":
+        async def inner():
+            lockdown = await _connect_lockdown(serial)
+            return AfcService(lockdown), lockdown
+
+        afc, _lockdown = _run_async(inner())
+        return afc
+
+    def list_devices(self) -> List[Device]:
+        if not IOS_AVAILABLE:
+            return []
+
+        async def inner():
+            result: List[Device] = []
+            for dev in await usbmux_list_devices():
+                udid = dev.serial
+                model = ""
+                try:
+                    lockdown = await _connect_lockdown(udid)
+                    product = await lockdown.get_value(key="ProductType") or ""
+                    name = await lockdown.get_value(key="DeviceName") or ""
+                    if name and product:
+                        model = f"{name} ({product})"
+                    elif name:
+                        model = name
+                    elif product:
+                        model = product
+                except Exception:  # noqa: BLE001
+                    pass
+                result.append(Device(serial=udid, platform="ios", state="device", model=model))
+            return result
+
+        try:
+            return _run_async(inner())
+        except Exception as exc:  # noqa: BLE001
+            raise DeviceError(f"枚举 iOS 设备失败：{exc}") from exc
+
+    def list_dir(self, serial: str, path: str) -> List[RemoteEntry]:
+        async def inner():
+            lockdown = await _connect_lockdown(serial)
+            afc = AfcService(lockdown)
+            norm = path.rstrip("/") or "/"
+            names = await afc.listdir(norm)
+            entries: List[RemoteEntry] = []
+            for name in names:
+                if name in (".", ".."):
+                    continue
+                full_path = f"{norm}/{name}".replace("//", "/")
+                if norm == "/":
+                    full_path = f"/{name}"
+                try:
+                    info = await afc.stat(full_path)
+                    size = _size_from_stat(info)
+                    is_dir = await afc.isdir(full_path)
+                except Exception:  # noqa: BLE001
+                    is_dir = not os.path.splitext(name)[1]
+                    size = 0
+                entries.append(RemoteEntry(name=name, full_path=full_path, is_dir=is_dir, size=size))
+            entries.sort(key=lambda e: (not e.is_dir, e.name.lower()))
+            return entries
+
+        try:
+            return _run_async(inner())
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_ios_error(exc) from exc
+
+    async def _walk_media_files_async(
+        self,
+        afc: AfcService,
+        root: str,
+        allowed_exts: set[str],
+        max_depth: int = 6,
+    ) -> list[tuple[float, RemoteEntry]]:
+        collected: list[tuple[float, RemoteEntry]] = []
+
+        async def walk(path: str, depth: int):
+            if depth > max_depth:
+                return
+            try:
+                names = await afc.listdir(path)
+            except Exception:  # noqa: BLE001
+                return
+            for name in names:
+                if name in (".", ".."):
+                    continue
+                full = f"{path.rstrip('/')}/{name}".replace("//", "/")
+                if path == "/":
+                    full = f"/{name}"
+                try:
+                    if await afc.isdir(full):
+                        await walk(full, depth + 1)
+                        continue
+                    info = await afc.stat(full)
+                    size = _size_from_stat(info)
+                    mtime = _mtime_from_stat(info)
+                except Exception:  # noqa: BLE001
+                    continue
+                ext = os.path.splitext(name)[1].lower()
+                if ext in allowed_exts:
+                    collected.append(
+                        (mtime, RemoteEntry(name=name, full_path=full, is_dir=False, size=size))
+                    )
+
+        await walk(root, 0)
+        return collected
+
+    def list_recent_media(self, serial: str, kind: MediaKind, limit: int = 10) -> List[RemoteEntry]:
+        async def inner():
+            lockdown = await _connect_lockdown(serial)
+            afc = AfcService(lockdown)
+            allowed = IMAGE_EXTS if kind == "screenshot" else VIDEO_EXTS
+            collected = await self._walk_media_files_async(afc, "/DCIM", allowed)
+            if kind == "screenshot":
+                collected = [item for item in collected if guess_file_type(item[1].name) == "image"]
+            else:
+                collected = [item for item in collected if guess_file_type(item[1].name) == "video"]
+            collected.sort(key=lambda item: item[0], reverse=True)
+            return [entry for _, entry in collected[:limit]]
+
+        try:
+            return _run_async(inner())
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_ios_error(exc) from exc
+
+    def expand_remote_paths(
+        self,
+        serial: str,
+        remote_paths: List[str],
+        progress_cb: Optional[Callable[[str], None]] = None,
+        bundle_id: str = "",
+    ) -> List[RemoteFile]:
+        async def inner():
+            if bundle_id:
+                async with await _open_house_arrest(serial, bundle_id) as ha:
+                    return await self._expand_paths_on_ha(ha, remote_paths, progress_cb, bundle_id)
+            lockdown = await _connect_lockdown(serial)
+            afc = AfcService(lockdown)
+            return await self._expand_paths_on_ha(afc, remote_paths, progress_cb, "")
+
+        try:
+            return _run_async(inner())
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_ios_error(exc) from exc
+
+    async def _expand_paths_on_ha(
+        self,
+        ha,
+        remote_paths: List[str],
+        progress_cb: Optional[Callable[[str], None]],
+        bundle_id: str,
+    ) -> List[RemoteFile]:
+        results: List[RemoteFile] = []
+        for raw in remote_paths:
+            base = raw.rstrip("/") or raw
+            if progress_cb:
+                progress_cb(f"正在扫描: {base}")
+            if await ha.isdir(base):
+                files = await self._collect_files_async(ha, base, progress_cb)
+                parent = base.rsplit("/", 1)[0] if "/" in base else ""
+                for fp, size in files:
+                    rel = fp[len(parent) + 1 :] if parent and fp.startswith(parent + "/") else fp.lstrip("/")
+                    results.append(
+                        RemoteFile(remote_path=fp, rel_path=rel, size=size, bundle_id=bundle_id)
+                    )
+            else:
+                try:
+                    info = await ha.stat(base)
+                    size = _size_from_stat(info)
+                except Exception:  # noqa: BLE001
+                    size = 0
+                name = base.rsplit("/", 1)[-1]
+                results.append(
+                    RemoteFile(remote_path=base, rel_path=name, size=size, bundle_id=bundle_id)
+                )
+        return results
+
+    async def _collect_files_async(
+        self,
+        afc: AfcService,
+        root: str,
+        progress_cb: Optional[Callable[[str], None]] = None,
+    ) -> list[tuple[str, int]]:
+        files: list[tuple[str, int]] = []
+
+        async def walk(path: str, depth: int = 0):
+            if depth > 8:
+                return
+            try:
+                names = await afc.listdir(path)
+            except Exception:  # noqa: BLE001
+                return
+            for name in names:
+                if name in (".", ".."):
+                    continue
+                full = f"{path.rstrip('/')}/{name}".replace("//", "/")
+                if path == "/":
+                    full = f"/{name}"
+                try:
+                    if await afc.isdir(full):
+                        if progress_cb:
+                            progress_cb(f"正在扫描 {full} ...")
+                        await walk(full, depth + 1)
+                    else:
+                        info = await afc.stat(full)
+                        files.append((full, _size_from_stat(info)))
+                except Exception:  # noqa: BLE001
+                    continue
+
+        await walk(root)
+        return files
+
+    def pull_file_blocking(
+        self,
+        serial: str,
+        remote_path: str,
+        local_path: str,
+        timeout: Optional[float] = None,
+        bundle_id: str = "",
+    ) -> None:
+        del timeout
+
+        async def inner():
+            os.makedirs(os.path.dirname(local_path) or ".", exist_ok=True)
+            if bundle_id:
+                async with await _open_house_arrest(serial, bundle_id) as ha:
+                    data = await ha.get_file_contents(remote_path)
+            else:
+                lockdown = await _connect_lockdown(serial)
+                afc = AfcService(lockdown)
+                data = await afc.get_file_contents(remote_path)
+            with open(local_path, "wb") as f:
+                f.write(data)
+
+        try:
+            _run_async(inner())
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_ios_error(exc) from exc
+
+    def pull_to_cache(self, serial: str, remote_path: str) -> str:
+        cache_dir = _serial_cache_dir(serial)
+        name = remote_path.rsplit("/", 1)[-1] or "file"
+        local_path = os.path.join(cache_dir, name)
+        if not os.path.isfile(local_path):
+            self.pull_file_blocking(serial, remote_path, local_path)
+        return local_path
+
+    def remove_remote_file(self, serial: str, remote_path: str, bundle_id: str = "") -> None:
+        async def inner():
+            if bundle_id:
+                async with await _open_house_arrest(serial, bundle_id) as ha:
+                    await ha.rm(remote_path)
+                return
+            lockdown = await _connect_lockdown(serial)
+            afc = AfcService(lockdown)
+            await afc.rm(remote_path)
+
+        try:
+            _run_async(inner())
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_ios_error(exc) from exc
+
+    def delete_remote_files(self, serial: str, paths: List[str], bundle_id: str = "") -> None:
+        for path in paths:
+            self.remove_remote_file(serial, path, bundle_id=bundle_id)
+
+    def list_packages(self, serial: str, third_party_only: bool = True) -> List[AppPackage]:
+        del serial, third_party_only
+        return []
+
+    def get_pid(self, serial: str, package: str) -> Optional[str]:
+        del serial, package
+        return None
+
+    def clear_live_log_buffer(self, serial: str) -> None:
+        del serial
+
+    def build_live_log_popen(self, serial: str, filter_text: Optional[str], level: str = "V") -> subprocess.Popen:
+        del level, serial, filter_text
+        raise DeviceError("iOS 请使用 capture_app_logs() 捕获 App 沙盒日志。")
+
+    def capture_app_logs(
+        self,
+        serial: str,
+        bundle_id: str,
+        filter_text: Optional[str],
+        line_cb: Callable[[str], None],
+        should_stop: Callable[[], bool],
+    ) -> int:
+        bundle_id = normalize_ios_bundle_id(bundle_id)
+        if not bundle_id:
+            raise DeviceError("请填写 Bundle ID（例如 com.hb.jackery）。")
+
+        async def inner():
+            roots = list(IOS_DEFAULT_LOG_DIRS)
+            offsets: dict[str, int] = {}
+            buffers: dict[str, str] = {}
+            active_path: Optional[str] = None
+            needle = (filter_text or "").lower()
+            total = 0
+
+            while not should_stop():
+                try:
+                    async with await _open_house_arrest(serial, bundle_id) as ha:
+                        while not should_stop():
+                            added, active_path = await _tail_app_log_files(
+                                ha,
+                                bundle_id,
+                                roots,
+                                offsets,
+                                buffers,
+                                active_path,
+                                line_cb,
+                                needle,
+                            )
+                            total += added
+                            await asyncio.sleep(IOS_APP_LOG_POLL_INTERVAL)
+                except Exception as exc:  # noqa: BLE001
+                    if should_stop():
+                        break
+                    line_cb(f"[沙盒连接中断，正在重连: {exc}]")
+                    await asyncio.sleep(2.0)
+            return total
+
+        try:
+            return _run_async(inner())
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_ios_error(exc) from exc
+
+    def capture_syslog(
+        self,
+        serial: str,
+        filter_text: Optional[str],
+        line_cb: Callable[[str], None],
+        should_stop: Callable[[], bool],
+    ) -> int:
+        async def inner():
+            from pymobiledevice3.services.os_trace import OsTraceService
+
+            lockdown = await _connect_lockdown(serial)
+            svc = OsTraceService(lockdown=lockdown)
+            count = 0
+            needle = (filter_text or "").lower()
+            async for entry in svc.syslog():
+                if should_stop():
+                    break
+                text = _format_syslog_entry(entry)
+                if needle and needle not in text.lower():
+                    continue
+                line_cb(text)
+                count += 1
+            return count
+
+        try:
+            return _run_async(inner())
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_ios_error(exc) from exc
+
+    def find_app_log_files(
+        self,
+        serial: str,
+        package: str,
+        extra_paths: Optional[List[str]] = None,
+    ) -> List[RemoteEntry]:
+        if not package:
+            return []
+
+        async def inner():
+            roots = list(IOS_DEFAULT_LOG_DIRS)
+            if extra_paths:
+                roots.extend(extra_paths)
+            async with await _open_house_arrest(serial, package) as ha:
+                return await _scan_app_log_files(ha, package, roots)
+
+        try:
+            return _run_async(inner())
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_ios_error(exc) from exc
+
+    def read_remote_text(
+        self, serial: str, path: str, max_bytes: int = 512 * 1024, bundle_id: str = ""
+    ) -> str:
+        cache = self.pull_to_cache(serial, path) if not bundle_id else None
+        if bundle_id:
+            import tempfile as tf
+
+            fd, cache = tf.mkstemp(suffix=os.path.splitext(path)[1] or ".log")
+            os.close(fd)
+            self.pull_file_blocking(serial, path, cache, bundle_id=bundle_id)
+        with open(cache, "rb") as f:
+            data = f.read(max_bytes)
+        text = data.decode("utf-8", errors="replace")
+
+        async def size_inner():
+            if bundle_id:
+                async with await _open_house_arrest(serial, bundle_id) as ha:
+                    info = await ha.stat(path)
+                    return _size_from_stat(info)
+            lockdown = await _connect_lockdown(serial)
+            afc = AfcService(lockdown)
+            info = await afc.stat(path)
+            return _size_from_stat(info)
+
+        try:
+            size = _run_async(size_inner())
+        except Exception:  # noqa: BLE001
+            size = len(data)
+        if size > max_bytes:
+            text += f"\n\n--- 文件共 {size} 字节，仅显示前 {max_bytes} 字节 ---"
+        return text
