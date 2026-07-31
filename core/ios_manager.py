@@ -267,8 +267,11 @@ async def _scan_app_log_files(ha, bundle_id: str, roots: List[str]) -> List[Remo
 
     for root in roots:
         norm = root if root.startswith("/") else f"/{root}"
-        if await ha.isdir(norm):
-            await walk(norm)
+        try:
+            if await ha.isdir(norm):
+                await walk(norm)
+        except Exception:  # noqa: BLE001
+            continue
     collected.sort(key=lambda item: item[0], reverse=True)
     return [entry for _, entry in collected]
 
@@ -681,9 +684,7 @@ class IosBackend:
             return []
 
         async def inner():
-            roots = list(IOS_DEFAULT_LOG_DIRS)
-            if extra_paths:
-                roots.extend(extra_paths)
+            roots = list(extra_paths) if extra_paths else list(IOS_DEFAULT_LOG_DIRS)
             async with await _open_house_arrest(serial, package) as ha:
                 return await _scan_app_log_files(ha, package, roots)
 
