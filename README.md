@@ -1,96 +1,74 @@
 # 手机测试助手
 
-一款 Windows 桌面工具，面向 **移动 App 功能测试**，帮助测试人员从 Android / iOS 手机快速提取 **日志、截图、录屏**。
+Windows 桌面工具，面向移动 App 功能测试人员，从 Android 与 iOS 手机提取日志、截图和录屏。两个平台的设备可同时连接，在同一界面中切换。
 
-## 下载（推荐）
+## 下载
 
-从 [GitHub Releases](https://github.com/luosj977/phone-test-assistant/releases) 下载最新 `手机测试助手.exe`，免安装双击运行。
+从 [GitHub Releases](https://github.com/luosj977/phone-test-assistant/releases) 下载最新的 `手机测试助手.exe`，免安装，双击即可运行。
 
 ## 功能
 
-### Android（ADB）
+**设备连接**
 
-- **设备管理**：自动发现 USB / 无线设备，顶部 `[Android]` 标识与平台角标。
-- **无线连接**：`adb pair`（Android 11+）、`adb connect`、USB 一键 `tcpip` 转无线。
-- **截图 / 录屏**：浏览手机目录，缩略图预览；**一键提取最新截图/录屏**；批量提取到电脑。
-- **应用日志**：
-  - **实时日志**：按包名/PID 过滤 logcat，支持最长时长与文件大小自动停止。
-  - **手机日志文件**：扫描 App 外部存储中的 `.log` / `.txt`，查看/删除/提取。
+- 自动发现 Android（USB / 无线）与 iOS（USB）设备，每 4 秒刷新一次。
+- Android 无线连接：配对码配对（需 Android 11+）、直接连接、USB 一键切换为无线。
+- iOS 配对引导向导：分四步检测依赖、USB 设备、Lockdown 配对与相册访问。
+- iOS 当前仅支持 USB；无线为实验能力，需要管理员权限手动启动 tunnel。
 
-### iOS（pymobiledevice3，USB）
+**截图 / 录屏**
 
-- **设备发现**：USB 连接并「信任此电脑」后自动识别，顶部 `[iOS]` 标识。
-- **配对引导向导**：设置页或捕获失败时可打开分步配对检测。
-- **截图 / 录屏**：通过 AFC 访问相册 `/DCIM`，支持一键提取最新文件。
-- **应用日志**：
-  - **默认 App 沙盒日志**：通过 HouseArrest 实时 tail 沙盒内日志文件。
-  - **备用 syslog**：可切换为系统 syslog，按关键词过滤。
-  - **App 沙盒日志 Tab**：扫描/查看/提取沙盒 `.log` 文件。
-- **无线（实验）**：iOS 17+ 需管理员 tunnel，当前以 USB 为主。
+- 浏览手机目录，图片与视频自动加载缩略图，可直接预览。
+- 一键提取最新截图或录屏，数量可配置，默认 10 个。
+- 批量提取选中文件或整个目录，显示总进度、单文件进度与传输速度。
 
-### 多 App Profile
+**应用日志**
 
-在 **设置 → 测试 App Profile** 中配置被测 App（Android 包名、iOS Bundle ID、沙盒日志目录等），在 **应用日志** 顶部下拉切换。内置「示例 App」仅为占位，请按实际项目填写。
+- 实时日志：Android 按包名与 PID 过滤 logcat，支持 V/D/I/W/E 级别；iOS 默认实时读取 App 沙盒日志，可切换为系统 syslog 并按关键词过滤。
+- 自动停止：达到设定的时长或文件大小上限后停止并说明原因，默认 30 分钟 / 50 MB。
+- 日志文件：扫描手机上已有的 `.log` 与 `.txt`，可查看、提取或删除。Android 扫描 App 外部存储，iOS 扫描 App 沙盒。
+
+**测试 App Profile**
+
+集中配置被测 App 的 Android 包名、iOS Bundle ID 与日志目录，切换设备时自动套用对应平台的值。内置的「示例 App」仅为占位，需按实际项目填写。
 
 ## 环境要求
 
-- Windows 10 / 11
-- Python 3.9+（源码运行）
-- **Android**： [Platform-Tools (adb)](https://developer.android.com/tools/releases/platform-tools)
-- **iOS**：
-  - `pip install "pymobiledevice3>=4.0"`
-  - iTunes 或 Apple Mobile Device 驱动
-  - 手机 USB 连接并在弹窗中点「信任」
+- Windows 10 或 Windows 11
+- Android：[Platform-Tools (adb)](https://developer.android.com/tools/releases/platform-tools)，手机开启 USB 调试
+- iOS：iTunes 或 Apple Mobile Device 驱动，手机已「信任此电脑」；iOS 16+ 需开启开发者模式
+- 从源码运行还需 Python 3.10 或更高版本
 
-## 快速开始
+使用 exe 时不需要安装 Python。
+
+## 从源码运行
 
 ```powershell
 python -m pip install -r requirements.txt
 python main.py
 ```
 
-## 打包（免安装 exe）
+## 文档
 
-```powershell
-build.bat
-```
-
-产物：`dist\手机测试助手.exe`（约 120MB，单文件）。
-
-配置保存在 `%APPDATA%\AdbWirelessTool\`。Android/iOS 可分别记忆保存目录。
-
-## 发布新版本
-
-```powershell
-git tag v1.1.1
-git push origin v1.1.1
-```
-
-GitHub Actions 将自动打包 exe 并创建 Release。
-
-## 典型测试流程
-
-1. USB 连接手机，顶部确认设备已就绪（Android / iOS 可同时连接，下拉切换）。
-2. 在 **设置** 中配置 **测试 App Profile**（包名/Bundle ID/日志路径），或在应用日志页选择 Profile。
-3. **应用日志** → 开始捕获 → 达到时长/大小上限或手动停止。
-4. **截图 / 录屏** → 一键提取最新文件。
+- [使用手册](docs/user-guide.md) —— 按任务组织的完整操作步骤与配置项说明
+- [常见问题](docs/troubleshooting.md) —— 按报错文案查找原因与处理方式
+- [架构说明](docs/architecture.md) —— 模块分层、关键设计约束与扩展方式
+- [开发者文档](docs/development.md) —— 环境搭建、代码约定、打包与发布
+- [变更日志](CHANGELOG.md) —— 各版本的功能变化
 
 ## 目录结构
 
 ```
 AdbWirelessTool/
-├── main.py
-├── version.txt
-├── core/
-│   ├── app_profiles.py      # 多 App Profile
-│   ├── device_backend.py
-│   ├── ios_manager.py
-│   └── ...
-├── workers/
-│   ├── logcat_worker.py
-│   └── syslog_worker.py     # 沙盒日志 Worker + IosSyslogWorker
-└── ui/
-    ├── ios_pairing_wizard.py
-    ├── log_tab.py
-    └── ...
+├── main.py                      程序入口
+├── version.txt                  版本号，需与 git tag 一致
+├── requirements.txt
+├── build.bat                    打包脚本
+├── 手机测试助手.spec             PyInstaller 配置
+├── pyi_rth_ipython_stub.py      打包运行时钩子
+├── core/                        设备后端、配置、数据模型
+├── ui/                          PySide6 界面
+├── workers/                     后台线程任务
+└── docs/                        项目文档
 ```
+
+配置保存在 `%APPDATA%\AdbWirelessTool\config.json`，Android 与 iOS 各自记忆保存目录。
