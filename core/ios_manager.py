@@ -38,9 +38,17 @@ except ImportError as exc:  # pragma: no cover
 def ios_dependency_hint() -> str:
     if IOS_AVAILABLE:
         return "pymobiledevice3 已安装"
+    err = IOS_IMPORT_ERROR or "未知"
+    if getattr(sys, "frozen", False):
+        if "IPython" in err:
+            return (
+                "打包版缺少 iOS 依赖模块（IPython），请更新到最新 Release 后重试。\n"
+                f"导入错误：{err}"
+            )
+        return f"打包版 iOS 模块加载失败：{err}"
     return (
         "未安装 pymobiledevice3，请运行：pip install \"pymobiledevice3>=4.0\"\n"
-        f"导入错误：{IOS_IMPORT_ERROR or '未知'}"
+        f"导入错误：{err}"
     )
 
 
