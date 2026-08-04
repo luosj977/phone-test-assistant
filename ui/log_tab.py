@@ -7,7 +7,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QTabWidget,
+    QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -23,6 +24,7 @@ from workers.async_task import run_async
 class LogTab(QWidget):
     def __init__(self, state: AppState, parent=None):
         super().__init__(parent)
+        self.setObjectName("logTab")
         self.state = state
         self._tasks = []
         self._applying_profile = False
@@ -31,22 +33,26 @@ class LogTab(QWidget):
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
 
-        profile_row = QHBoxLayout()
-        profile_row.addWidget(QLabel("测试 App："))
-        self.profile_combo = QComboBox()
-        self.profile_combo.setMinimumWidth(160)
-        self.profile_combo.currentTextChanged.connect(self._on_profile_changed)
-        profile_row.addWidget(self.profile_combo)
-        profile_row.addStretch(1)
-        layout.addLayout(profile_row)
-
+        # 测试 App + 应用包名合并为一行：都用「去边框」的扁平下拉/输入，
+        # 视觉上更像纯文本，但仍可点击选择/编辑。
         self.pkg_row = QHBoxLayout()
+        self.pkg_row.setSpacing(8)
+        self.pkg_row.addWidget(QLabel("测试 App："))
+        self.profile_combo = QComboBox()
+        self.profile_combo.setObjectName("flatCombo")
+        self.profile_combo.setMinimumWidth(120)
+        self.profile_combo.currentTextChanged.connect(self._on_profile_changed)
+        self.pkg_row.addWidget(self.profile_combo)
+
         self.pkg_label = QLabel("应用包名：")
         self.pkg_row.addWidget(self.pkg_label)
         self.pkg_combo = QComboBox()
+        self.pkg_combo.setObjectName("flatCombo")
         self.pkg_combo.setEditable(True)
-        self.pkg_combo.setMinimumWidth(280)
+        self.pkg_combo.setMinimumWidth(200)
         self.pkg_combo.currentTextChanged.connect(self._on_package_changed)
         self.pkg_row.addWidget(self.pkg_combo, 1)
         self.third_party_check = QCheckBox("仅第三方应用")
@@ -59,19 +65,55 @@ class LogTab(QWidget):
         self.pkg_row.addWidget(self.refresh_pkg_btn)
         layout.addLayout(self.pkg_row)
 
-        self.tabs = QTabWidget()
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
+        mode_label = QLabel("日志类型：")
+        mode_label.setObjectName("sectionTitle")
+        mode_row.addWidget(mode_label)
+        self.mode_combo = QComboBox()
+        self.mode_combo.setObjectName("logModeCombo")
+        self.mode_combo.addItems(["实时日志", "手机日志文件"])
+        self.mode_combo.setMinimumWidth(220)
+        self.mode_combo.setFixedHeight(30)
+        saved_mode = int(self.state.config.get("log_view_mode_index", 0) or 0)
+        self.mode_combo.setCurrentIndex(1 if saved_mode == 1 else 0)
+        self.mode_combo.currentIndexChanged.connect(self._on_log_mode_changed)
+        self.mode_arrow = QToolButton()
+        self.mode_arrow.setObjectName("logModeArrow")
+        self.mode_arrow.setText("▼")
+        self.mode_arrow.setFixedSize(28, 30)
+        self.mode_arrow.setToolTip("展开日志类型")
+        self.mode_arrow.clicked.connect(self.mode_combo.showPopup)
+        mode_picker = QWidget()
+        mode_picker_layout = QHBoxLayout(mode_picker)
+        mode_picker_layout.setContentsMargins(0, 0, 0, 0)
+        mode_picker_layout.setSpacing(0)
+        mode_picker_layout.addWidget(self.mode_combo)
+        mode_picker_layout.addWidget(self.mode_arrow)
+        mode_row.addWidget(mode_picker)
+        mode_row.addStretch(1)
+        layout.addLayout(mode_row)
+
+        self.stack = QStackedWidget()
+        self.stack.setObjectName("logStack")
         self.live_panel = LiveLogPanel(
             self.state, self.get_package, self.get_profile, self
         )
         self.phone_panel = PhoneLogPanel(
             self.state, self.get_package, self.get_profile, self
         )
-        self.tabs.addTab(self.live_panel, "实时日志")
-        self.phone_tab_index = self.tabs.addTab(self.phone_panel, "手机日志文件")
-        layout.addWidget(self.tabs, 1)
+        self.stack.addWidget(self.live_panel)
+        self.stack.addWidget(self.phone_panel)
+        self.phone_tab_index = 1
+        layout.addWidget(self.stack, 1)
+        self.stack.setCurrentIndex(self.mode_combo.currentIndex())
 
         self._reload_profiles()
         self._on_device_changed(None)
+
+    def _on_log_mode_changed(self, index: int):
+        self.stack.setCurrentIndex(index)
+        self.state.config.set("log_view_mode_index", index)
 
     def get_package(self) -> str:
         return self.pkg_combo.currentText().strip()
@@ -140,8 +182,9 @@ class LogTab(QWidget):
         self.pkg_label.setText("Bundle ID：" if ios else "应用包名：")
         self.third_party_check.setVisible(not ios)
         self.refresh_pkg_btn.setVisible(not ios)
-        self.tabs.setTabText(self.phone_tab_index, "App 沙盒日志" if ios else "手机日志文件")
-        self.tabs.setTabVisible(self.phone_tab_index, True)
+        self.mode_combo.setItemText(
+            self.phone_tab_index, "App 沙盒日志" if ios else "手机日志文件"
+        )
         self._restore_package()
         self.live_panel.on_platform_save_dir()
         if ios:

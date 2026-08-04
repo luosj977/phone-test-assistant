@@ -23,6 +23,7 @@ DEFAULTS: Dict[str, Any] = {
     "log_max_duration_sec": 1800,
     "log_max_file_mb": 50,
     "ios_log_source": "sandbox",
+    "theme": "light",
 }
 
 

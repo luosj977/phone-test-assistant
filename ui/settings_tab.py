@@ -1,11 +1,12 @@
-"""设置标签页：配置 adb、iOS 环境、App Profile、默认保存目录等。"""
+"""设置标签页：配置 adb、iOS 环境、App Profile、默认保存目录、外观。"""
 from __future__ import annotations
 
 import os
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QFileDialog,
-    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -13,31 +14,81 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from core.config import autodetect_adb, read_app_version
+from core.config import autodetect_adb
 from core.ios_manager import check_ios_wireless_tunnel_hint, ios_dependency_hint
 from core.state import AppState
 from ui.ios_pairing_wizard import open_ios_pairing_wizard
 from ui.profile_edit_dialog import ProfileEditDialog
+from ui.theme import get_theme_manager
 from workers.async_task import run_async
 
 
 class SettingsTab(QWidget):
     def __init__(self, state: AppState, parent=None):
         super().__init__(parent)
+        self.setObjectName("settingsTab")
         self.state = state
         self._tasks = []
         self._build_ui()
+        get_theme_manager().theme_changed.connect(self._sync_theme_combo)
 
     def _build_ui(self):
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
 
+        scroll = QScrollArea()
+        scroll.setObjectName("settingsScroll")
+        scroll.viewport().setObjectName("settingsViewport")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        outer.addWidget(scroll)
+
+        content = QWidget()
+        content.setObjectName("settingsContent")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(12, 8, 12, 12)
+        layout.setSpacing(12)
+
+        def _section_label(text: str) -> QLabel:
+            lab = QLabel(text)
+            lab.setObjectName("sectionTitle")
+            return lab
+
+        def _hint(text: str) -> QLabel:
+            lab = QLabel(text)
+            lab.setObjectName("hint")
+            lab.setWordWrap(True)
+            return lab
+
+        # —— 外观 ——
+        appearance_box = QGroupBox("外观")
+        appearance_layout = QVBoxLayout(appearance_box)
+        appearance_layout.setSpacing(8)
+        theme_row = QHBoxLayout()
+        theme_row.addWidget(QLabel("主题"))
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItem("浅色", "light")
+        self.theme_combo.addItem("深色", "dark")
+        self.theme_combo.setMinimumWidth(160)
+        self._sync_theme_combo(get_theme_manager().theme)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo)
+        theme_row.addWidget(self.theme_combo)
+        theme_row.addStretch(1)
+        appearance_layout.addLayout(theme_row)
+        appearance_layout.addWidget(_hint("也可使用顶部设备栏右侧的主题按钮一键切换。"))
+        layout.addWidget(appearance_box)
+
+        # —— ADB ——
         adb_box = QGroupBox("Android / ADB 配置")
-        adb_form = QFormLayout(adb_box)
+        adb_layout = QVBoxLayout(adb_box)
+        adb_layout.setSpacing(8)
+        adb_layout.addWidget(_section_label("adb.exe 路径"))
         row = QHBoxLayout()
         self.adb_path_edit = QLineEdit(self.state.registry.adb.adb.adb_path)
         row.addWidget(self.adb_path_edit, 1)
@@ -49,41 +100,48 @@ class SettingsTab(QWidget):
         autodetect_btn.setObjectName("secondary")
         autodetect_btn.clicked.connect(self._autodetect)
         row.addWidget(autodetect_btn)
-        adb_form.addRow("adb.exe 路径：", row)
-
+        adb_layout.addLayout(row)
         test_row = QHBoxLayout()
         test_btn = QPushButton("测试 / 保存")
+        test_btn.setObjectName("primary")
         test_btn.clicked.connect(self._test_and_save)
         test_row.addWidget(test_btn)
         self.adb_status_label = QLabel("")
+        self.adb_status_label.setWordWrap(True)
         test_row.addWidget(self.adb_status_label, 1)
-        adb_form.addRow("", test_row)
+        adb_layout.addLayout(test_row)
         layout.addWidget(adb_box)
 
+        # —— iOS ——
         ios_box = QGroupBox("iOS 配置")
-        ios_form = QFormLayout(ios_box)
-        ios_test_row = QHBoxLayout()
+        ios_layout = QVBoxLayout(ios_box)
+        ios_layout.setSpacing(8)
+        ios_btn_row = QHBoxLayout()
         ios_test_btn = QPushButton("检测 iOS 环境")
         ios_test_btn.clicked.connect(self._test_ios)
-        ios_test_row.addWidget(ios_test_btn)
+        ios_btn_row.addWidget(ios_test_btn)
         wizard_btn = QPushButton("配对引导向导")
         wizard_btn.setObjectName("secondary")
         wizard_btn.clicked.connect(self._open_pairing_wizard)
-        ios_test_row.addWidget(wizard_btn)
+        ios_btn_row.addWidget(wizard_btn)
+        ios_btn_row.addStretch(1)
+        ios_layout.addLayout(ios_btn_row)
         self.ios_status_label = QLabel(ios_dependency_hint())
         self.ios_status_label.setWordWrap(True)
-        ios_test_row.addWidget(self.ios_status_label, 1)
-        ios_form.addRow("", ios_test_row)
+        ios_layout.addWidget(self.ios_status_label)
+        ios_layout.addWidget(_section_label("无线（实验）"))
         wireless_hint = QLabel(check_ios_wireless_tunnel_hint())
         wireless_hint.setObjectName("hint")
         wireless_hint.setWordWrap(True)
-        ios_form.addRow("无线（实验）：", wireless_hint)
+        ios_layout.addWidget(wireless_hint)
         layout.addWidget(ios_box)
 
+        # —— Profile ——
         profile_box = QGroupBox("测试 App Profile")
         profile_layout = QVBoxLayout(profile_box)
+        profile_layout.setSpacing(8)
         self.profile_list = QListWidget()
-        self.profile_list.setMaximumHeight(120)
+        self.profile_list.setMinimumHeight(140)
         profile_layout.addWidget(self.profile_list)
         profile_btn_row = QHBoxLayout()
         add_btn = QPushButton("新增")
@@ -102,8 +160,11 @@ class SettingsTab(QWidget):
         layout.addWidget(profile_box)
         self._reload_profile_list()
 
+        # —— 保存目录 ——
         save_box = QGroupBox("默认保存目录")
-        save_form = QFormLayout(save_box)
+        save_layout = QVBoxLayout(save_box)
+        save_layout.setSpacing(10)
+        save_layout.addWidget(_section_label("通用目录"))
         save_row = QHBoxLayout()
         self.save_dir_edit = QLineEdit(self.state.config.get("save_dir", ""))
         save_row.addWidget(self.save_dir_edit, 1)
@@ -114,8 +175,9 @@ class SettingsTab(QWidget):
         save_apply_btn = QPushButton("保存")
         save_apply_btn.clicked.connect(self._save_default_dir)
         save_row.addWidget(save_apply_btn)
-        save_form.addRow("通用目录：", save_row)
+        save_layout.addLayout(save_row)
 
+        save_layout.addWidget(_section_label("一键提取最新文件数量"))
         self.recent_limit_spin = QSpinBox()
         self.recent_limit_spin.setRange(1, 100)
         self.recent_limit_spin.setValue(int(self.state.config.get("recent_media_limit", 10) or 10))
@@ -126,8 +188,9 @@ class SettingsTab(QWidget):
         limit_row.addWidget(self.recent_limit_spin)
         limit_row.addWidget(apply_limit_btn)
         limit_row.addStretch(1)
-        save_form.addRow("一键提取最新文件数量：", limit_row)
+        save_layout.addLayout(limit_row)
 
+        save_layout.addWidget(_section_label("实时日志默认上限"))
         self.log_duration_spin = QSpinBox()
         self.log_duration_spin.setRange(1, 720)
         self.log_duration_spin.setSuffix(" 分钟")
@@ -148,26 +211,23 @@ class SettingsTab(QWidget):
         log_row.addWidget(self.log_size_spin)
         log_row.addWidget(log_limit_btn)
         log_row.addStretch(1)
-        save_form.addRow("实时日志默认上限：", log_row)
+        save_layout.addLayout(log_row)
         layout.addWidget(save_box)
 
-        about_box = QGroupBox("关于 / 使用说明")
-        about_layout = QVBoxLayout(about_box)
-        version = read_app_version()
-        about_text = QLabel(
-            f"手机测试助手 v{version}\n\n"
-            "面向 IoT 项目 App 功能测试，支持 Android 与 iOS 手机：\n"
-            "1. 『截图 / 录屏』：浏览或一键提取最新截图、录屏到电脑。\n"
-            "2. 『应用日志』：Android logcat；iOS 默认 App 沙盒日志，可切换 syslog。\n"
-            "3. Android 无线连接请在顶部『无线连接管理』中配置。\n\n"
-            "exe 下载：GitHub Releases\n"
-            "https://github.com/luosj977/phone-test-assistant/releases"
-        )
-        about_text.setWordWrap(True)
-        about_layout.addWidget(about_text)
-        layout.addWidget(about_box)
-
         layout.addStretch(1)
+        scroll.setWidget(content)
+
+    def _sync_theme_combo(self, theme: str):
+        self.theme_combo.blockSignals(True)
+        idx = self.theme_combo.findData(theme)
+        if idx >= 0:
+            self.theme_combo.setCurrentIndex(idx)
+        self.theme_combo.blockSignals(False)
+
+    def _on_theme_combo(self, _index: int):
+        theme = self.theme_combo.currentData()
+        if theme:
+            get_theme_manager().apply(theme)
 
     def _reload_profile_list(self):
         self.profile_list.clear()

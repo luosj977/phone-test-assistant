@@ -4,13 +4,15 @@ import sys
 from PySide6.QtWidgets import QApplication
 
 from ui.main_window import MainWindow
-from ui.styles import APP_QSS
+from ui.theme import get_theme_manager
 
 
 def main():
     app = QApplication(sys.argv)
-    app.setStyleSheet(APP_QSS)
     window = MainWindow()
+    theme = get_theme_manager()
+    theme.bind_config(window.state.config)
+    theme.apply()
     window.show()
     sys.exit(app.exec())
 

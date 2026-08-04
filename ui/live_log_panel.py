@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from typing import Callable, Optional
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -20,7 +20,10 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -47,6 +50,7 @@ class LiveLogPanel(QWidget):
         parent=None,
     ):
         super().__init__(parent)
+        self.setObjectName("liveLogPanel")
         self.state = state
         self.get_package = get_package
         self.get_profile = get_profile
@@ -62,89 +66,131 @@ class LiveLogPanel(QWidget):
         self.state.current_device_changed.connect(self._on_device_changed)
 
     def _build_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
 
-        self.pid_row = QHBoxLayout()
-        self.pid_label_title = QLabel("运行中 PID：")
-        self.pid_row.addWidget(self.pid_label_title)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(3)
+        outer.addWidget(splitter, 1)
+
+        # ------------------------------------------------------------
+        # 左侧：日志形式选择 + 各项配置（窄列，纵向堆叠，超高时可滚动）
+        # ------------------------------------------------------------
+        left_scroll = QScrollArea()
+        left_scroll.setObjectName("logOptionsScroll")
+        left_scroll.viewport().setObjectName("logOptionsViewport")
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        left_content = QWidget()
+        left_content.setObjectName("logPanelColumn")
+        layout = QVBoxLayout(left_content)
+        layout.setContentsMargins(0, 0, 10, 0)
+        layout.setSpacing(10)
+        left_scroll.setWidget(left_content)
+
+        def _label(text: str) -> QLabel:
+            lab = QLabel(text)
+            lab.setObjectName("sectionTitle")
+            return lab
+
+        # Android：运行中 PID / 日志级别 / 清空缓冲区（作为一个整体随平台隐藏）
+        self.android_group = QWidget()
+        android_layout = QVBoxLayout(self.android_group)
+        android_layout.setContentsMargins(0, 0, 0, 0)
+        android_layout.setSpacing(8)
+
+        pid_row = QHBoxLayout()
+        pid_row.addWidget(_label("运行中 PID"))
         self.pid_label = QLabel("未检测")
         self.pid_label.setObjectName("hint")
-        self.pid_row.addWidget(self.pid_label)
+        pid_row.addWidget(self.pid_label, 1)
         self.refresh_pid_btn = QPushButton("刷新 PID")
         self.refresh_pid_btn.setObjectName("secondary")
         self.refresh_pid_btn.clicked.connect(self.refresh_pid)
-        self.pid_row.addWidget(self.refresh_pid_btn)
-        self.pid_row.addWidget(QLabel("日志级别："))
+        pid_row.addWidget(self.refresh_pid_btn)
+        android_layout.addLayout(pid_row)
+
+        level_row = QHBoxLayout()
+        level_row.addWidget(_label("日志级别"))
         self.level_combo = QComboBox()
         self.level_combo.addItems(LEVELS)
-        self.pid_row.addWidget(self.level_combo)
+        level_row.addWidget(self.level_combo, 1)
+        android_layout.addLayout(level_row)
+
         self.clear_before_check = QCheckBox("开始前清空设备日志缓冲区")
         self.clear_before_check.setChecked(True)
-        self.pid_row.addWidget(self.clear_before_check)
-        self.pid_row.addStretch(1)
-        layout.addLayout(self.pid_row)
+        android_layout.addWidget(self.clear_before_check)
+        layout.addWidget(self.android_group)
 
-        self.ios_source_row = QHBoxLayout()
-        self.ios_source_row.addWidget(QLabel("iOS 日志来源："))
+        # iOS：日志来源 / 内容过滤（作为一个整体随平台隐藏）
+        self.ios_group = QWidget()
+        ios_layout = QVBoxLayout(self.ios_group)
+        ios_layout.setContentsMargins(0, 0, 0, 0)
+        ios_layout.setSpacing(8)
+        ios_layout.addWidget(_label("iOS 日志来源"))
         self.ios_source_combo = QComboBox()
         self.ios_source_combo.addItems(IOS_LOG_SOURCES)
         saved_src = self.state.config.get("ios_log_source", "sandbox")
         if saved_src == "hblogs":
             saved_src = "sandbox"
         self.ios_source_combo.setCurrentIndex(1 if saved_src == "syslog" else 0)
-        self.ios_source_row.addWidget(self.ios_source_combo, 1)
-        layout.addLayout(self.ios_source_row)
-
-        self.ios_filter_row = QHBoxLayout()
-        self.ios_filter_row.addWidget(QLabel("内容过滤（可选）："))
+        ios_layout.addWidget(self.ios_source_combo)
+        ios_layout.addWidget(_label("内容过滤（可选）"))
         self.ios_filter_edit = QLineEdit()
         self.ios_filter_edit.setPlaceholderText("可选，仅显示包含该关键词的日志行")
-        self.ios_filter_row.addWidget(self.ios_filter_edit, 1)
-        layout.addLayout(self.ios_filter_row)
+        ios_layout.addWidget(self.ios_filter_edit)
+        layout.addWidget(self.ios_group)
 
-        limit_row = QHBoxLayout()
-        limit_row.addWidget(QLabel("最长捕获："))
+        # 捕获上限：各占一行，窄列里更好排布
+        layout.addWidget(_label("最长捕获"))
         self.duration_spin = QSpinBox()
         self.duration_spin.setRange(1, 720)
         self.duration_spin.setSuffix(" 分钟")
         self.duration_spin.setValue(max(1, int(self.state.config.get("log_max_duration_sec", 1800)) // 60))
-        limit_row.addWidget(self.duration_spin)
-        limit_row.addWidget(QLabel("文件上限："))
+        layout.addWidget(self.duration_spin)
+
+        layout.addWidget(_label("文件上限"))
         self.size_spin = QSpinBox()
         self.size_spin.setRange(1, 500)
         self.size_spin.setSuffix(" MB")
         self.size_spin.setValue(int(self.state.config.get("log_max_file_mb", 50) or 50))
-        limit_row.addStretch(1)
-        layout.addLayout(limit_row)
+        layout.addWidget(self.size_spin)
 
+        # 保存目录：路径 + 紧凑的文件夹图标按钮同一行，不占太多宽度避免重叠
+        layout.addWidget(_label("捕获保存到"))
         save_row = QHBoxLayout()
-        save_row.addWidget(QLabel("捕获保存到："))
+        save_row.setSpacing(6)
         self.save_dir_edit = QLineEdit(self.state.get_platform_save_dir())
         save_row.addWidget(self.save_dir_edit, 1)
-        browse_btn = QPushButton("浏览...")
-        browse_btn.setObjectName("secondary")
+        browse_btn = QPushButton("…")
+        browse_btn.setObjectName("iconButton")
+        browse_btn.setFixedWidth(32)
+        browse_btn.setToolTip("浏览...")
         browse_btn.clicked.connect(self._choose_save_dir)
         save_row.addWidget(browse_btn)
         layout.addLayout(save_row)
 
+        # 开始/停止 + 自动滚动
         action_row = QHBoxLayout()
         self.start_btn = QPushButton("开始捕获")
+        self.start_btn.setObjectName("primary")
         self.start_btn.clicked.connect(self._start_capture)
         self.stop_btn = QPushButton("停止捕获")
-        self.stop_btn.setObjectName("danger")
+        self.stop_btn.setObjectName("ghost")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop_capture)
+        action_row.addWidget(self.start_btn, 1)
+        action_row.addWidget(self.stop_btn, 1)
+        layout.addLayout(action_row)
+
         self.autoscroll_check = QCheckBox("自动滚动")
         self.autoscroll_check.setChecked(True)
-        action_row.addWidget(self.start_btn)
-        action_row.addWidget(self.stop_btn)
-        action_row.addStretch(1)
-        action_row.addWidget(self.autoscroll_check)
-        layout.addLayout(action_row)
+        layout.addWidget(self.autoscroll_check)
 
         self.status_label = QLabel("选择应用包名后点击「刷新 PID」，再开始捕获实时 logcat。")
         self.status_label.setObjectName("hint")
+        self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
         self.progress = QProgressBar()
@@ -153,22 +199,42 @@ class LiveLogPanel(QWidget):
         self.progress.setFormat("未在捕获")
         layout.addWidget(self.progress)
 
-        self.log_view = QPlainTextEdit()
-        self.log_view.setObjectName("logView")
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(20000)
-        layout.addWidget(self.log_view, 1)
-
-        bottom_row = QHBoxLayout()
         self.last_file_label = QLabel("")
         self.last_file_label.setObjectName("hint")
-        bottom_row.addWidget(self.last_file_label, 1)
+        self.last_file_label.setWordWrap(True)
+        layout.addWidget(self.last_file_label)
         self.open_dir_btn = QPushButton("打开日志所在目录")
         self.open_dir_btn.setObjectName("secondary")
         self.open_dir_btn.setEnabled(False)
         self.open_dir_btn.clicked.connect(self._open_last_dir)
-        bottom_row.addWidget(self.open_dir_btn)
-        layout.addLayout(bottom_row)
+        layout.addWidget(self.open_dir_btn)
+
+        layout.addStretch(1)
+
+        # ------------------------------------------------------------
+        # 右侧：展示区——仿 Markdown 代码块风格，不再是一块纯黑
+        # ------------------------------------------------------------
+        right_panel = QWidget()
+        right_panel.setObjectName("logPanelOutput")
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(10, 0, 0, 0)
+        right_layout.setSpacing(6)
+        right_layout.addWidget(_label("实时输出"))
+
+        self.log_view = QPlainTextEdit()
+        self.log_view.setObjectName("logView")
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(20000)
+        self.log_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        right_layout.addWidget(self.log_view, 1)
+
+        splitter.addWidget(left_scroll)
+        splitter.addWidget(right_panel)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([340, 760])
+        left_scroll.setMinimumWidth(280)
+        left_scroll.setMaximumWidth(440)
 
         self._update_platform_ui()
 
@@ -188,23 +254,14 @@ class LiveLogPanel(QWidget):
 
     def _update_platform_ui(self):
         ios = self.state.is_ios()
-        self._set_row_visible(self.pid_row, not ios)
-        self._set_row_visible(self.ios_source_row, ios)
-        self._set_row_visible(self.ios_filter_row, ios)
+        self.android_group.setVisible(not ios)
+        self.ios_group.setVisible(ios)
         if ios:
             self.status_label.setText(
                 "iOS 默认读取 App 沙盒日志。若需系统级日志可切换为「系统 syslog」。"
             )
         else:
             self.status_label.setText("选择应用包名后点击「刷新 PID」，再开始捕获实时 logcat。")
-
-    @staticmethod
-    def _set_row_visible(row_layout: QHBoxLayout, visible: bool):
-        for i in range(row_layout.count()):
-            item = row_layout.itemAt(i)
-            widget = item.widget()
-            if widget:
-                widget.setVisible(visible)
 
     def on_package_changed(self):
         self.pid_label.setText("未检测")
@@ -397,6 +454,14 @@ class LiveLogPanel(QWidget):
         )
         self._wire_worker()
 
+    def _set_stop_active(self, active: bool):
+        """开始捕获后停止按钮同步变红，提示随时可点击终止；
+        未在捕获时保持灰色的 ghost 样式，看起来就是不可用。"""
+        self.stop_btn.setEnabled(active)
+        self.stop_btn.setObjectName("danger" if active else "ghost")
+        self.stop_btn.style().unpolish(self.stop_btn)
+        self.stop_btn.style().polish(self.stop_btn)
+
     def _prepare_capture_ui(self, local_path: str):
         self.log_view.clear()
         self._line_count = 0
@@ -404,7 +469,7 @@ class LiveLogPanel(QWidget):
         self.timer.start()
         self.progress.setRange(0, 0)
         self.progress.setFormat("捕获中...")
-        self.stop_btn.setEnabled(True)
+        self._set_stop_active(True)
         self.open_dir_btn.setEnabled(False)
         self._last_local_path = local_path
         self.capturing = True
@@ -444,7 +509,7 @@ class LiveLogPanel(QWidget):
 
     def _stop_capture(self):
         if self.worker:
-            self.stop_btn.setEnabled(False)
+            self._set_stop_active(False)
             self.status_label.setText("正在停止...")
             self.worker.stop()
 
@@ -454,7 +519,7 @@ class LiveLogPanel(QWidget):
         self.capturing = False
         self.timer.stop()
         self.start_btn.setEnabled(True)
-        self.stop_btn.setEnabled(False)
+        self._set_stop_active(False)
         self.progress.setRange(0, 1)
         self.progress.setValue(1)
         self.progress.setFormat("已完成")
@@ -469,7 +534,7 @@ class LiveLogPanel(QWidget):
         self.capturing = False
         self.timer.stop()
         self.start_btn.setEnabled(True)
-        self.stop_btn.setEnabled(False)
+        self._set_stop_active(False)
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
         self.progress.setFormat("出错")

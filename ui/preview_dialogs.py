@@ -9,6 +9,8 @@ from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout
 
+from ui.remote_thumbnail_loader import RemoteThumbnailLoader
+
 
 class ImagePreviewDialog(QDialog):
     def __init__(self, path: str, parent=None):
@@ -18,7 +20,10 @@ class ImagePreviewDialog(QDialog):
 
         label = QLabel()
         label.setAlignment(Qt.AlignCenter)
-        pixmap = QPixmap(path)
+        try:
+            pixmap = RemoteThumbnailLoader._load_image_pixmap(path)
+        except Exception:
+            pixmap = QPixmap()
         if not pixmap.isNull():
             screen = self.screen()
             max_w = int(screen.availableSize().width() * 0.7) if screen else 900

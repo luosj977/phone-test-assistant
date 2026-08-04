@@ -19,7 +19,14 @@ adb start-server
 adb devices -l
 ```
 
-5. **缺少 iOS 驱动** —— 安装 iTunes，或单独安装 Apple Mobile Device Support。
+5. **缺少 iOS 驱动** —— usbmux 连接失败（`ConnectionFailedToUsbmuxdError`）时，以管理员执行：
+
+```powershell
+winget install --id Apple.AppleApplicationSupport.x64 --accept-package-agreements --accept-source-agreements
+winget install --id Apple.AppleMobileDeviceSupport --accept-package-agreements --accept-source-agreements
+```
+
+或安装 iTunes / Microsoft Store 的 Apple Devices。完整步骤见 [环境初始化](setup.md#四ios-环境关键)。
 
 **仍未解决**：确认设备在系统「设备管理器」中可见且无黄色感叹号。
 
