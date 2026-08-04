@@ -30,19 +30,6 @@ from ui.remote_thumbnail_loader import RemoteThumbnailLoader
 from workers.async_task import run_async
 from workers.pull_worker import PullWorker
 
-ANDROID_QUICK_PATHS = [
-    ("截图", "/sdcard/Pictures/Screenshots"),
-    ("录屏", "/sdcard/DCIM/ScreenRecords"),
-    ("相机", "/sdcard/DCIM/Camera"),
-    ("下载", "/sdcard/Download"),
-]
-
-IOS_QUICK_PATHS = [
-    ("截图", "/DCIM"),
-    ("录屏", "/DCIM"),
-    ("相册", "/DCIM"),
-]
-
 
 class MediaTab(QWidget):
     def __init__(self, state: AppState, parent=None):
@@ -56,8 +43,31 @@ class MediaTab(QWidget):
         self._build_ui()
         self.state.current_device_changed.connect(self._on_device_changed)
 
-    def _quick_paths(self):
-        return IOS_QUICK_PATHS if self.state.is_ios() else ANDROID_QUICK_PATHS
+    def _media_platform(self) -> str:
+        return "ios" if self.state.is_ios() else "android"
+
+    def _quick_paths(self) -> list[tuple[str, str]]:
+        items = self.state.config.get_media_shortcuts(self._media_platform())
+        # 同路径只显示一条；标签含「(备用)」的仅参与一键提取，不占快捷按钮
+        seen: set[str] = set()
+        result: list[tuple[str, str]] = []
+        for item in items:
+            if "(备用)" in item["label"]:
+                continue
+            path = item["path"]
+            if path in seen:
+                continue
+            seen.add(path)
+            result.append((item["label"], path))
+        return result
+
+    def refresh_shortcuts_from_settings(self):
+        self._rebuild_quick_buttons()
+        paths = self._quick_paths()
+        if paths and self.state.is_current_ready():
+            # 配置变更后保持当前浏览路径；若为空则跳到第一条快捷目录
+            if not self.current_path:
+                self.navigate_to(paths[0][1])
 
     def _default_path(self) -> str:
         paths = self._quick_paths()
@@ -343,7 +353,8 @@ class MediaTab(QWidget):
         self.status_label.setText(f"正在查找最新{label}...")
 
         def work():
-            return backend.list_recent_media(dev.serial, kind, limit)
+            roots = self.state.config.media_dirs_for_role(self._media_platform(), kind)
+            return backend.list_recent_media(dev.serial, kind, limit, roots=roots or None)
 
         def on_ok(entries: list[RemoteEntry]):
             if not entries:

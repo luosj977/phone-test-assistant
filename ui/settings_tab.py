@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -20,8 +21,10 @@ from PySide6.QtWidgets import (
 
 from core.config import autodetect_adb, read_app_version
 from core.ios_manager import check_ios_wireless_tunnel_hint, ios_dependency_hint
+from core.media_shortcuts import role_display_name
 from core.state import AppState
 from ui.ios_pairing_wizard import open_ios_pairing_wizard
+from ui.media_shortcut_edit_dialog import MediaShortcutEditDialog
 from ui.profile_edit_dialog import ProfileEditDialog
 from workers.async_task import run_async
 
@@ -102,6 +105,47 @@ class SettingsTab(QWidget):
         layout.addWidget(profile_box)
         self._reload_profile_list()
 
+        media_box = QGroupBox("媒体快捷目录")
+        media_layout = QVBoxLayout(media_box)
+        media_hint = QLabel(
+            "控制「截图 / 录屏」页的快捷位置按钮；用途设为「截图」或「录屏」的目录会用于一键提取。"
+        )
+        media_hint.setObjectName("hint")
+        media_hint.setWordWrap(True)
+        media_layout.addWidget(media_hint)
+        platform_row = QHBoxLayout()
+        platform_row.addWidget(QLabel("平台："))
+        self.media_platform_combo = QComboBox()
+        self.media_platform_combo.addItem("Android", "android")
+        self.media_platform_combo.addItem("iOS", "ios")
+        self.media_platform_combo.currentIndexChanged.connect(self._reload_media_shortcut_list)
+        platform_row.addWidget(self.media_platform_combo)
+        platform_row.addStretch(1)
+        media_layout.addLayout(platform_row)
+        self.media_shortcut_list = QListWidget()
+        self.media_shortcut_list.setMaximumHeight(140)
+        media_layout.addWidget(self.media_shortcut_list)
+        media_btn_row = QHBoxLayout()
+        media_add_btn = QPushButton("新增")
+        media_add_btn.clicked.connect(self._add_media_shortcut)
+        media_edit_btn = QPushButton("编辑")
+        media_edit_btn.setObjectName("secondary")
+        media_edit_btn.clicked.connect(self._edit_media_shortcut)
+        media_del_btn = QPushButton("删除")
+        media_del_btn.setObjectName("danger")
+        media_del_btn.clicked.connect(self._delete_media_shortcut)
+        media_reset_btn = QPushButton("恢复默认")
+        media_reset_btn.setObjectName("secondary")
+        media_reset_btn.clicked.connect(self._reset_media_shortcuts)
+        media_btn_row.addWidget(media_add_btn)
+        media_btn_row.addWidget(media_edit_btn)
+        media_btn_row.addWidget(media_del_btn)
+        media_btn_row.addWidget(media_reset_btn)
+        media_btn_row.addStretch(1)
+        media_layout.addLayout(media_btn_row)
+        layout.addWidget(media_box)
+        self._reload_media_shortcut_list()
+
         save_box = QGroupBox("默认保存目录")
         save_form = QFormLayout(save_box)
         save_row = QHBoxLayout()
@@ -180,6 +224,87 @@ class SettingsTab(QWidget):
         win = self.window()
         if win and hasattr(win, "log_tab"):
             win.log_tab.refresh_profiles_from_settings()
+
+    def _notify_media_tab(self):
+        win = self.window()
+        if win and hasattr(win, "media_tab"):
+            win.media_tab.refresh_shortcuts_from_settings()
+
+    def _current_media_platform(self) -> str:
+        return self.media_platform_combo.currentData() or "android"
+
+    def _reload_media_shortcut_list(self):
+        platform = self._current_media_platform()
+        items = self.state.config.get_media_shortcuts(platform)
+        self.media_shortcut_list.clear()
+        for item in items:
+            role_text = role_display_name(item.get("role", ""))
+            self.media_shortcut_list.addItem(
+                f"{item['label']}  ·  {item['path']}  ·  {role_text}"
+            )
+
+    def _add_media_shortcut(self):
+        dlg = MediaShortcutEditDialog(parent=self)
+        if not dlg.exec():
+            return
+        item = dlg.get_item()
+        if not item:
+            QMessageBox.warning(self, "提示", "请填写显示名称与手机目录。")
+            return
+        platform = self._current_media_platform()
+        items = self.state.config.get_media_shortcuts(platform)
+        items.append(item)
+        self.state.config.set_media_shortcuts(platform, items)
+        self._reload_media_shortcut_list()
+        self._notify_media_tab()
+
+    def _edit_media_shortcut(self):
+        idx = self.media_shortcut_list.currentRow()
+        platform = self._current_media_platform()
+        items = self.state.config.get_media_shortcuts(platform)
+        if idx < 0 or idx >= len(items):
+            QMessageBox.information(self, "提示", "请先选择一条快捷目录。")
+            return
+        dlg = MediaShortcutEditDialog(items[idx], parent=self)
+        if not dlg.exec():
+            return
+        item = dlg.get_item()
+        if not item:
+            QMessageBox.warning(self, "提示", "请填写显示名称与手机目录。")
+            return
+        items[idx] = item
+        self.state.config.set_media_shortcuts(platform, items)
+        self._reload_media_shortcut_list()
+        self._notify_media_tab()
+
+    def _delete_media_shortcut(self):
+        idx = self.media_shortcut_list.currentRow()
+        platform = self._current_media_platform()
+        items = self.state.config.get_media_shortcuts(platform)
+        if idx < 0 or idx >= len(items):
+            return
+        if len(items) <= 1:
+            QMessageBox.warning(self, "提示", "至少保留一条快捷目录。")
+            return
+        name = items[idx]["label"]
+        if QMessageBox.question(self, "确认", f"删除快捷目录「{name}」？") != QMessageBox.Yes:
+            return
+        items.pop(idx)
+        self.state.config.set_media_shortcuts(platform, items)
+        self._reload_media_shortcut_list()
+        self._notify_media_tab()
+
+    def _reset_media_shortcuts(self):
+        platform = self._current_media_platform()
+        label = "iOS" if platform == "ios" else "Android"
+        if (
+            QMessageBox.question(self, "确认", f"将 {label} 媒体快捷目录恢复为默认？")
+            != QMessageBox.Yes
+        ):
+            return
+        self.state.config.reset_media_shortcuts(platform)
+        self._reload_media_shortcut_list()
+        self._notify_media_tab()
 
     def _add_profile(self):
         dlg = ProfileEditDialog(parent=self)
