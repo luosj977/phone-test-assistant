@@ -4,23 +4,28 @@
 
 ## 环境搭建
 
-需要 Python 3.10 或更高版本（PySide6 6.11 要求 `>=3.10`，CI 使用 3.11）。
+完整步骤（含 pyenv、iOS 驱动、自检脚本）见 **[环境初始化与自检](setup.md)**。
+
+快速开始：
 
 ```powershell
 git clone https://github.com/luosj977/phone-test-assistant.git
 cd phone-test-assistant
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+pyenv install 3.12.10
+pyenv local 3.12.10
 python -m pip install -r requirements.txt
-python main.py
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+powershell -ExecutionPolicy Bypass -File scripts\verify_setup.ps1
+run.bat
 ```
 
-`requirements.txt` 只声明两个直接依赖：
+`requirements.txt` 声明两个直接依赖：
 
-- `PySide6>=6.6` —— Qt6 界面框架
-- `pymobiledevice3>=4.0` —— iOS 设备通信
+- `PySide6` —— Qt6 界面框架
+- `pymobiledevice3` —— iOS 设备通信
 
-调试 Android 功能还需要 `adb.exe`，从 [Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 获取，加入 PATH 或在程序「设置」中指定路径。
+调试 Android 还需要 `adb.exe`；调试 iOS 还需要 **Apple Mobile Device Support**（winget 或 iTunes）。详见 [setup.md](setup.md)。
 
 ## 代码约定
 

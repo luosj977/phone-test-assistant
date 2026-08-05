@@ -36,24 +36,56 @@ Windows 桌面工具，面向移动 App 功能测试人员，从 Android 与 iOS
 
 - Windows 10 或 Windows 11
 - Android：[Platform-Tools (adb)](https://developer.android.com/tools/releases/platform-tools)，手机开启 USB 调试
-- iOS：iTunes 或 Apple Mobile Device 驱动，手机已「信任此电脑」；iOS 16+ 需开启开发者模式
-- 从源码运行还需 Python 3.10 或更高版本
+- iOS：**必须安装 Apple Mobile Device 驱动**（见下方），手机已「信任此电脑」；iOS 16+ 需开启开发者模式
+- 从源码运行：Python **3.12.10**（见 `.python-version`）、[pyenv-win](https://github.com/pyenv-win/pyenv-win)
 
-使用 exe 时不需要安装 Python。
+使用 exe 时不需要安装 Python，但 **iOS 功能仍需要 Apple 驱动**。
+
+### iOS 驱动安装（Windows）
+
+Windows 资源管理器能看到 iPhone **不等于** 助手能识别。助手依赖 **usbmuxd**（Apple Mobile Device Service）。
+
+以管理员 PowerShell 安装（推荐，无需完整 iTunes）：
+
+```powershell
+winget install --id Apple.AppleApplicationSupport.x64 --accept-package-agreements --accept-source-agreements
+winget install --id Apple.AppleMobileDeviceSupport --accept-package-agreements --accept-source-agreements
+```
+
+安装后：
+
+1. 确认服务运行：`Get-Service "Apple Mobile Device Service"` → `Running`
+2. iPhone 解锁 → 点「信任此电脑」→ 开启「开发者模式」（iOS 16+）→ **重插 USB 线**
+3. 运行自检：`powershell -ExecutionPolicy Bypass -File scripts\verify_setup.ps1`
+
+也可从 Microsoft Store 安装 **Apple Devices**，或安装 **iTunes for Windows**。
 
 ## 从源码运行
 
+推荐使用 [pyenv-win](https://github.com/pyenv-win/pyenv-win) 管理 Python 版本。项目根目录已包含 `.python-version`（当前为 3.12.10）。
+
+**首次配置：**
+
 ```powershell
+pyenv install 3.12.10
+pyenv local 3.12.10
 python -m pip install -r requirements.txt
-python main.py
 ```
+
+**启动：**
+
+- 双击 `run.bat`（会检测 Python 版本与依赖，失败时停留并显示错误）
+- 或在终端执行 `pyenv exec python main.py`
+
+> 不要直接双击 `main.py`：Windows 会使用系统默认 Python（可能与项目版本不一致），导致找不到 PySide6 等依赖。
 
 ## 文档
 
+- [环境初始化与自检](docs/setup.md) —— **新电脑从零安装**、iOS 驱动、AI Agent 自查清单
 - [使用手册](docs/user-guide.md) —— 按任务组织的完整操作步骤与配置项说明
 - [常见问题](docs/troubleshooting.md) —— 按报错文案查找原因与处理方式
 - [架构说明](docs/architecture.md) —— 模块分层、关键设计约束与扩展方式
-- [开发者文档](docs/development.md) —— 环境搭建、代码约定、打包与发布
+- [开发者文档](docs/development.md) —— 代码约定、打包与发布
 - [变更日志](CHANGELOG.md) —— 各版本的功能变化
 
 ## 目录结构
@@ -61,8 +93,11 @@ python main.py
 ```
 AdbWirelessTool/
 ├── main.py                      程序入口
+├── run.bat                      源码启动（含环境检查）
+├── .python-version              pyenv 本地 Python 版本
 ├── version.txt                  版本号，需与 git tag 一致
 ├── requirements.txt
+├── scripts/verify_setup.ps1     环境一键自检
 ├── build.bat                    打包脚本
 ├── 手机测试助手.spec             PyInstaller 配置
 ├── pyi_rth_ipython_stub.py      打包运行时钩子

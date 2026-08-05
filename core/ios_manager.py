@@ -5,12 +5,14 @@ import asyncio
 import hashlib
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, List, Literal, Optional
+from types import SimpleNamespace
+from typing import Any, Callable, List, Literal, Optional
 
 from .adb_manager import IMAGE_EXTS, LOG_EXTS, VIDEO_EXTS, guess_file_type
 from .app_profiles import DEFAULT_IOS_LOG_DIRS
@@ -20,24 +22,60 @@ from .models import AppPackage, Device, RemoteEntry, RemoteFile
 
 IOS_AVAILABLE = False
 IOS_IMPORT_ERROR = ""
+_IOS_DEPS: Any = None  # SimpleNamespace | False | None
 
-try:
-    from pymobiledevice3.exceptions import MuxException, NotPairedError
-    from pymobiledevice3.lockdown import LockdownClient, create_using_usbmux
-    from pymobiledevice3.services.afc import AfcService
-    from pymobiledevice3.services.house_arrest import HouseArrestService
-    from pymobiledevice3.usbmux import list_devices as usbmux_list_devices
 
-    IOS_AVAILABLE = True
-except ImportError as exc:  # pragma: no cover
-    MuxException = Exception  # type: ignore
-    NotPairedError = Exception  # type: ignore
-    IOS_IMPORT_ERROR = str(exc)
+def _package_installed(name: str) -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec(name) is not None
+
+
+def _load_ios_deps():
+    """按需加载 pymobiledevice3。lockdown 子模块极慢，启动阶段不应 import。"""
+    global _IOS_DEPS, IOS_AVAILABLE, IOS_IMPORT_ERROR
+    if _IOS_DEPS is False:
+        return None
+    if _IOS_DEPS is not None:
+        return _IOS_DEPS
+    try:
+        from pymobiledevice3.exceptions import MuxException, NotPairedError
+        from pymobiledevice3.lockdown import LockdownClient, create_using_usbmux
+        from pymobiledevice3.services.afc import AfcService
+        from pymobiledevice3.services.house_arrest import HouseArrestService
+        from pymobiledevice3.usbmux import list_devices as usbmux_list_devices
+
+        _IOS_DEPS = SimpleNamespace(
+            MuxException=MuxException,
+            NotPairedError=NotPairedError,
+            LockdownClient=LockdownClient,
+            create_using_usbmux=create_using_usbmux,
+            AfcService=AfcService,
+            HouseArrestService=HouseArrestService,
+            usbmux_list_devices=usbmux_list_devices,
+        )
+        IOS_AVAILABLE = True
+        IOS_IMPORT_ERROR = ""
+    except ImportError as exc:  # pragma: no cover
+        _IOS_DEPS = False
+        IOS_AVAILABLE = False
+        IOS_IMPORT_ERROR = str(exc)
+        return None
+    return _IOS_DEPS
+
+
+def _require_ios_deps():
+    deps = _load_ios_deps()
+    if deps is None:
+        raise DeviceError(ios_dependency_hint())
+    return deps
 
 
 def ios_dependency_hint() -> str:
-    if IOS_AVAILABLE:
+    if _load_ios_deps():
         return "pymobiledevice3 已安装"
+    if _package_installed("pymobiledevice3"):
+        return "pymobiledevice3 已安装，iOS 功能将在首次连接设备时初始化"
     err = IOS_IMPORT_ERROR or "未知"
     if getattr(sys, "frozen", False):
         if "IPython" in err:
@@ -132,7 +170,8 @@ def _translate_ios_error(exc: Exception) -> DeviceError:
             "若仍失败，请：1) 解锁 iPhone 并点「信任此电脑」；2) 开启开发者模式；"
             "3) 以管理员身份运行本程序后重试。"
         )
-    if isinstance(exc, NotPairedError):
+    deps = _load_ios_deps()
+    if deps and isinstance(exc, deps.NotPairedError):
         return DeviceError(
             "iPhone 尚未配对。请解锁手机，在弹出的「信任此电脑」对话框中点信任，然后点击刷新设备。"
         )
@@ -142,6 +181,29 @@ def _translate_ios_error(exc: Exception) -> DeviceError:
 IOS_DEFAULT_LOG_DIRS = list(DEFAULT_IOS_LOG_DIRS)
 IOS_APP_LOG_POLL_INTERVAL = 0.8
 IOS_APP_LOG_INITIAL_TAIL_BYTES = 64 * 1024
+IOS_LOG_DIR_NAME_RE = re.compile(
+    r"^logs?$|(?:^|[_\-.])logs?(?:$|[_\-.])|"
+    r"^(?:hb|app|crash|debug|trace|runtime)[_\-.]?logs?$",
+    re.IGNORECASE,
+)
+IOS_CAMEL_LOG_DIR_RE = re.compile(r"(?:Log|Logs|LOG|LOGS)$")
+IOS_LOG_DISCOVERY_BASES = [
+    "/Library/Caches",
+    "/Library/Application Support",
+    "/Documents",
+    "/Library",
+    "/tmp",
+]
+IOS_LOG_DISCOVERY_MAX_DEPTH = 4
+IOS_LOG_DISCOVERY_MAX_DIRS = 500
+
+
+def _is_log_dir_name(name: str) -> bool:
+    """识别 log/logs、app_logs、HbLogs、CrashLogs 等目录名。"""
+    return bool(
+        IOS_LOG_DIR_NAME_RE.search(name)
+        or IOS_CAMEL_LOG_DIR_RE.search(name)
+    )
 
 
 def _feed_log_bytes(
@@ -211,11 +273,72 @@ async def _tail_app_log_files(
     return count, active_path
 
 
+async def _discover_app_log_roots(ha) -> List[str]:
+    """在 App 沙盒中发现可能的日志目录。
+
+    常见目录名包括 Log、Logs、HbLogs、app_logs 等。搜索范围限制在 App
+    常用可写目录，并设置深度/数量上限，避免递归整个沙盒导致界面长时间无响应。
+    """
+    found: list[str] = []
+    visited: set[str] = set()
+    queue = [(path, 0) for path in IOS_LOG_DISCOVERY_BASES]
+
+    while queue and len(visited) < IOS_LOG_DISCOVERY_MAX_DIRS:
+        path, depth = queue.pop(0)
+        norm = path.rstrip("/") or "/"
+        if norm in visited:
+            continue
+        visited.add(norm)
+        try:
+            names = await ha.listdir(norm)
+        except Exception:  # noqa: BLE001
+            continue
+
+        for name in names:
+            if name in (".", ".."):
+                continue
+            full = f"{norm}/{name}".replace("//", "/")
+            try:
+                if not await ha.isdir(full):
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+
+            if _is_log_dir_name(name):
+                if full not in found:
+                    found.append(full)
+                # 后续文件扫描会递归此目录，无需在发现阶段继续深入。
+                continue
+            if depth < IOS_LOG_DISCOVERY_MAX_DEPTH:
+                queue.append((full, depth + 1))
+
+    return found
+
+
+async def _resolve_app_log_roots(ha, configured_roots: List[str]) -> List[str]:
+    """合并有效配置目录与自动发现目录，并保持顺序去重。"""
+    resolved: list[str] = []
+    for root in configured_roots:
+        norm = root if root.startswith("/") else f"/{root}"
+        try:
+            if await ha.isdir(norm):
+                resolved.append(norm)
+        except Exception:  # noqa: BLE001
+            continue
+
+    for root in await _discover_app_log_roots(ha):
+        if root not in resolved:
+            resolved.append(root)
+    return resolved
+
+
 async def _open_house_arrest(serial: str, bundle_id: str):
     bundle_id = normalize_ios_bundle_id(bundle_id)
     lockdown = await _connect_lockdown(serial)
     try:
-        return await HouseArrestService.create(lockdown=lockdown, bundle_id=bundle_id)
+        return await _require_ios_deps().HouseArrestService.create(
+            lockdown=lockdown, bundle_id=bundle_id
+        )
     except Exception as exc:  # noqa: BLE001
         msg = str(exc)
         if "No app with bundle id" in msg or "not found" in msg.lower():
@@ -276,21 +399,22 @@ async def _scan_app_log_files(ha, bundle_id: str, roots: List[str]) -> List[Remo
     return [entry for _, entry in collected]
 
 
-async def _connect_lockdown(serial: str) -> LockdownClient:
-    if not IOS_AVAILABLE:
-        raise DeviceError(ios_dependency_hint())
+async def _connect_lockdown(serial: str):
+    deps = _require_ios_deps()
 
     record = _load_local_pair_record(serial)
     if record:
-        client = await create_using_usbmux(serial=serial, autopair=False, pair_record=record)
+        client = await deps.create_using_usbmux(
+            serial=serial, autopair=False, pair_record=record
+        )
         if client.paired:
             return client
 
-    client = await create_using_usbmux(serial=serial, autopair=False)
+    client = await deps.create_using_usbmux(serial=serial, autopair=False)
     if not client.paired:
         try:
             await client.pair()
-        except MuxException:
+        except deps.MuxException:
             if client.pair_record:
                 _save_local_pair_record(serial, client.pair_record)
                 client.paired = True
@@ -311,26 +435,26 @@ class IosBackend:
     platform: Literal["android", "ios"] = "ios"
 
     def check_ready(self) -> str:
-        if not IOS_AVAILABLE:
-            raise DeviceError(ios_dependency_hint())
+        _require_ios_deps()
         devices = self.list_devices()
         return f"pymobiledevice3 可用（当前 USB 设备 {len(devices)} 台）"
 
-    def _with_afc(self, serial: str) -> "AfcService":
+    def _with_afc(self, serial: str):
         async def inner():
             lockdown = await _connect_lockdown(serial)
-            return AfcService(lockdown), lockdown
+            return _require_ios_deps().AfcService(lockdown), lockdown
 
         afc, _lockdown = _run_async(inner())
         return afc
 
     def list_devices(self) -> List[Device]:
-        if not IOS_AVAILABLE:
+        deps = _load_ios_deps()
+        if deps is None:
             return []
 
         async def inner():
             result: List[Device] = []
-            for dev in await usbmux_list_devices():
+            for dev in await deps.usbmux_list_devices():
                 udid = dev.serial
                 model = ""
                 try:
@@ -356,7 +480,7 @@ class IosBackend:
     def list_dir(self, serial: str, path: str) -> List[RemoteEntry]:
         async def inner():
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             norm = path.rstrip("/") or "/"
             names = await afc.listdir(norm)
             entries: List[RemoteEntry] = []
@@ -384,7 +508,7 @@ class IosBackend:
 
     async def _walk_media_files_async(
         self,
-        afc: AfcService,
+        afc,
         root: str,
         allowed_exts: set[str],
         max_depth: int = 6,
@@ -431,7 +555,7 @@ class IosBackend:
     ) -> List[RemoteEntry]:
         async def inner():
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             allowed = IMAGE_EXTS if kind == "screenshot" else VIDEO_EXTS
             search_roots = [p.strip() for p in (roots or []) if p and p.strip()] or ["/DCIM"]
             collected: list[tuple[float, RemoteEntry]] = []
@@ -467,7 +591,7 @@ class IosBackend:
                 async with await _open_house_arrest(serial, bundle_id) as ha:
                     return await self._expand_paths_on_ha(ha, remote_paths, progress_cb, bundle_id)
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             return await self._expand_paths_on_ha(afc, remote_paths, progress_cb, "")
 
         try:
@@ -509,7 +633,7 @@ class IosBackend:
 
     async def _collect_files_async(
         self,
-        afc: AfcService,
+        afc,
         root: str,
         progress_cb: Optional[Callable[[str], None]] = None,
     ) -> list[tuple[str, int]]:
@@ -559,7 +683,7 @@ class IosBackend:
                     data = await ha.get_file_contents(remote_path)
             else:
                 lockdown = await _connect_lockdown(serial)
-                afc = AfcService(lockdown)
+                afc = _require_ios_deps().AfcService(lockdown)
                 data = await afc.get_file_contents(remote_path)
             with open(local_path, "wb") as f:
                 f.write(data)
@@ -577,6 +701,45 @@ class IosBackend:
             self.pull_file_blocking(serial, remote_path, local_path)
         return local_path
 
+    def thumb_cache_path(self, serial: str, remote_path: str) -> str:
+        cache_dir = _serial_cache_dir(serial)
+        digest = hashlib.md5(remote_path.encode("utf-8")).hexdigest()[:16]
+        return os.path.join(cache_dir, f"thumb_{digest}.jpg")
+
+    def read_remote_prefix(
+        self,
+        serial: str,
+        remote_path: str,
+        max_bytes: int = 384 * 1024,
+        bundle_id: str = "",
+    ) -> bytes:
+        """AFC 部分读取：相册缩略图用，避免整图传输。"""
+
+        async def inner() -> bytes:
+            n = max(1, int(max_bytes))
+            if bundle_id:
+                async with await _open_house_arrest(serial, bundle_id) as ha:
+                    handle = await ha.fopen(remote_path, "r")
+                    try:
+                        return await ha.fread(handle, n)
+                    finally:
+                        await ha.fclose(handle)
+            lockdown = await _connect_lockdown(serial)
+            afc = _require_ios_deps().AfcService(lockdown)
+            handle = await afc.fopen(remote_path, "r")
+            try:
+                return await afc.fread(handle, n)
+            finally:
+                await afc.fclose(handle)
+
+        try:
+            data = _run_async(inner())
+        except Exception as exc:  # noqa: BLE001
+            raise _translate_ios_error(exc) from exc
+        if not data:
+            raise DeviceError("读取图片前缀失败")
+        return data
+
     def remove_remote_file(self, serial: str, remote_path: str, bundle_id: str = "") -> None:
         async def inner():
             if bundle_id:
@@ -584,7 +747,7 @@ class IosBackend:
                     await ha.rm(remote_path)
                 return
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             await afc.rm(remote_path)
 
         try:
@@ -625,21 +788,36 @@ class IosBackend:
             raise DeviceError("请填写 Bundle ID（例如 com.example.app）。")
 
         async def inner():
-            roots = list(log_dirs or IOS_DEFAULT_LOG_DIRS)
+            configured_roots = list(log_dirs or IOS_DEFAULT_LOG_DIRS)
             offsets: dict[str, int] = {}
             buffers: dict[str, str] = {}
             active_path: Optional[str] = None
+            resolved_roots: Optional[List[str]] = None
             needle = (filter_text or "").lower()
             total = 0
 
             while not should_stop():
                 try:
                     async with await _open_house_arrest(serial, bundle_id) as ha:
+                        if resolved_roots is None:
+                            resolved_roots = await _resolve_app_log_roots(
+                                ha, configured_roots
+                            )
+                            if resolved_roots:
+                                line_cb(
+                                    "--- 日志目录: "
+                                    + ", ".join(resolved_roots)
+                                    + " ---"
+                                )
+                            else:
+                                line_cb(
+                                    "[未发现日志目录，请确认 App 已生成文件日志]"
+                                )
                         while not should_stop():
                             added, active_path = await _tail_app_log_files(
                                 ha,
                                 bundle_id,
-                                roots,
+                                resolved_roots,
                                 offsets,
                                 buffers,
                                 active_path,
@@ -699,8 +877,11 @@ class IosBackend:
             return []
 
         async def inner():
-            roots = list(extra_paths) if extra_paths else list(IOS_DEFAULT_LOG_DIRS)
+            configured_roots = (
+                list(extra_paths) if extra_paths else list(IOS_DEFAULT_LOG_DIRS)
+            )
             async with await _open_house_arrest(serial, package) as ha:
+                roots = await _resolve_app_log_roots(ha, configured_roots)
                 return await _scan_app_log_files(ha, package, roots)
 
         try:
@@ -728,7 +909,7 @@ class IosBackend:
                     info = await ha.stat(path)
                     return _size_from_stat(info)
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             info = await afc.stat(path)
             return _size_from_stat(info)
 
@@ -741,25 +922,52 @@ class IosBackend:
         return text
 
 
+IOS_USB_PAIRING_HINT = (
+    "iPhone 已插线但未完成配对。请依次：\n"
+    "1) 解锁 iPhone 并保持亮屏\n"
+    "2) 拔掉 USB 线再插入\n"
+    "3) 在弹窗点「信任此电脑」并输入锁屏密码\n"
+    "4) 设置 → 隐私与安全性 → 开发者模式 → 开启（需重启手机）\n"
+    "5) 打开 Microsoft Store 的「Apple Devices」完成首次配对\n"
+    "完成后点「刷新设备」"
+)
+
+
+def ios_usb_pairing_hint() -> str:
+    """无 iOS 设备枚举时返回配对提示；正常或有 Android 设备时可为空。"""
+    deps = _load_ios_deps()
+    if deps is None:
+        return ""
+    try:
+        devs = _run_async(deps.usbmux_list_devices())
+        if devs:
+            return ""
+        return IOS_USB_PAIRING_HINT
+    except Exception as exc:  # noqa: BLE001
+        return (
+            f"iOS 驱动通信失败：{exc}\n"
+            "请安装 Apple Mobile Device Support，详见 docs/setup.md"
+        )
+
+
 def run_ios_pairing_step(step: str, serial: str = "") -> tuple[bool, str]:
     """配对向导单步检测，返回 (成功, 说明)。"""
     if step == "dependency":
-        if IOS_AVAILABLE:
+        deps = _load_ios_deps()
+        if deps:
             return True, ios_dependency_hint()
         return False, ios_dependency_hint()
 
-    if not IOS_AVAILABLE:
-        return False, ios_dependency_hint()
+    deps = _require_ios_deps()
 
     async def list_step():
-        devs = await usbmux_list_devices()
-        return devs
+        return await deps.usbmux_list_devices()
 
     if step == "usb":
         try:
             devs = _run_async(list_step())
             if not devs:
-                return False, "未检测到 USB 连接的 iPhone。请插线并解锁手机。"
+                return False, IOS_USB_PAIRING_HINT
             names = ", ".join(d.serial for d in devs[:3])
             return True, f"已检测到 {len(devs)} 台设备：{names}"
         except Exception as exc:  # noqa: BLE001
@@ -810,7 +1018,7 @@ def run_ios_pairing_step(step: str, serial: str = "") -> tuple[bool, str]:
 
 def check_ios_wireless_tunnel_hint() -> str:
     """iOS 无线连接（实验）：说明与当前环境提示。"""
-    if not IOS_AVAILABLE:
+    if not _package_installed("pymobiledevice3"):
         return "需先安装 pymobiledevice3。"
     return (
         "实验功能：iOS 17+ 无线调试需在 Windows 上以管理员身份运行 "

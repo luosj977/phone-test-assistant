@@ -74,6 +74,28 @@ class AdbManager:
         except subprocess.TimeoutExpired as exc:
             raise AdbError("adb 命令执行超时，请检查设备连接状态。") from exc
 
+    def _run_bytes(self, args: List[str], timeout: Optional[float] = 20) -> bytes:
+        """二进制输出（用于缩略图前缀拉取）。"""
+        cmd = [self.adb_path] + args
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                timeout=timeout,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        except FileNotFoundError as exc:
+            raise AdbError(
+                f"未找到 adb 可执行文件：{self.adb_path}\n"
+                "请安装 Android SDK Platform-Tools，或在设置中指定 adb.exe 的完整路径。"
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise AdbError("adb 命令执行超时，请检查设备连接状态。") from exc
+        if proc.returncode != 0 and not proc.stdout:
+            err = (proc.stderr or b"").decode("utf-8", "replace").strip()
+            raise AdbError(err or "adb 二进制读取失败")
+        return proc.stdout or b""
+
     def _shell_raw(self, serial: str, args: List[str], timeout: Optional[float] = 20):
         return self._run(["-s", serial, "shell"] + args, timeout=timeout)
 
@@ -300,6 +322,20 @@ class AdbManager:
                 return local_path
         self.pull_file_blocking(serial, remote_path, local_path, timeout=None)
         return local_path
+
+    def read_remote_prefix(self, serial: str, remote_path: str, max_bytes: int = 384 * 1024) -> bytes:
+        """只读文件前缀（相册缩略图用），避免全量 pull。"""
+        # exec-out + head：二进制通路，比完整 pull 轻一个数量级
+        remote_cmd = f"head -c {int(max_bytes)} {_quote(remote_path)} 2>/dev/null"
+        data = self._run_bytes(["-s", serial, "exec-out", remote_cmd], timeout=20)
+        if not data:
+            raise AdbError("读取图片前缀失败")
+        return data
+
+    def thumb_cache_path(self, serial: str, remote_path: str) -> str:
+        cache_dir = _serial_cache_dir(serial)
+        digest = hashlib.md5(remote_path.encode("utf-8")).hexdigest()[:16]
+        return os.path.join(cache_dir, f"thumb_{digest}.jpg")
 
     def remote_mtime(self, serial: str, path: str) -> Optional[float]:
         cmd = f"stat -c %Y {_quote(path)} 2>/dev/null"

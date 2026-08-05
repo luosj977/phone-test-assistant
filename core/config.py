@@ -34,6 +34,7 @@ DEFAULTS: Dict[str, Any] = {
     "ios_log_source": "sandbox",
     "android_media_shortcuts": [dict(item) for item in DEFAULT_ANDROID_MEDIA_SHORTCUTS],
     "ios_media_shortcuts": [dict(item) for item in DEFAULT_IOS_MEDIA_SHORTCUTS],
+    "theme": "light",
 }
 
 

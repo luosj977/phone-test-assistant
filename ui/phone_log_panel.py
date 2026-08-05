@@ -6,7 +6,7 @@ import subprocess
 import threading
 from typing import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -33,6 +34,8 @@ from workers.pull_worker import PullWorker
 
 
 class LogFileRow(QWidget):
+    double_clicked = Signal(object)
+
     def __init__(self, entry: RemoteEntry, parent=None):
         super().__init__(parent)
         self.entry = entry
@@ -43,17 +46,27 @@ class LogFileRow(QWidget):
         info = QVBoxLayout()
         name = QLabel(entry.name)
         name.setStyleSheet("font-weight:600;")
+        name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         meta = QLabel(f"{_format_size(entry.size)}  ·  {entry.full_path}")
         meta.setObjectName("hint")
+        meta.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         info.addWidget(name)
         info.addWidget(meta)
         layout.addLayout(info, 1)
+        self.setToolTip("双击查看日志内容")
 
     def is_checked(self) -> bool:
         return self.check.isChecked()
 
     def set_checked(self, checked: bool):
         self.check.setChecked(checked)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.double_clicked.emit(self.entry)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
 
 class PhoneLogPanel(QWidget):
@@ -65,6 +78,7 @@ class PhoneLogPanel(QWidget):
         parent=None,
     ):
         super().__init__(parent)
+        self.setObjectName("phoneLogPanel")
         self.state = state
         self.get_package = get_package
         self.get_profile = get_profile
@@ -75,70 +89,94 @@ class PhoneLogPanel(QWidget):
         self.state.current_device_changed.connect(self._on_device_changed)
 
     def _build_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
 
-        extra_row = QHBoxLayout()
-        extra_row.addWidget(QLabel("额外扫描路径（可选，逗号分隔）："))
+        # 左：扫描/筛选/文件列表/提取操作；右：日志内容展示区。
+        # 与「实时日志」页对齐，风格参考 VSCode 这类编辑器：左窄栏 + 右侧大展示区。
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(3)
+        outer.addWidget(splitter, 1)
+
+        left = QWidget()
+        left.setObjectName("logPanelColumn")
+        layout = QVBoxLayout(left)
+        layout.setContentsMargins(0, 0, 10, 0)
+        layout.setSpacing(10)
+
+        def _label(text: str) -> QLabel:
+            lab = QLabel(text)
+            lab.setObjectName("sectionTitle")
+            return lab
+
+        layout.addWidget(_label("额外扫描路径（可选，逗号分隔）"))
         self.extra_paths_edit = QLineEdit()
         self.extra_paths_edit.setPlaceholderText("例如 /sdcard/MyApp/logs")
-        extra_row.addWidget(self.extra_paths_edit, 1)
-        layout.addLayout(extra_row)
+        layout.addWidget(self.extra_paths_edit)
 
-        action_row = QHBoxLayout()
         self.refresh_logs_btn = QPushButton("刷新日志列表")
         self.refresh_logs_btn.clicked.connect(self._refresh_logs)
-        self.view_btn = QPushButton("查看选中")
-        self.view_btn.setObjectName("secondary")
-        self.view_btn.clicked.connect(self._view_selected)
+        layout.addWidget(self.refresh_logs_btn)
+
+        layout.addWidget(_label("日志文件列表"))
+        self.list_widget = QListWidget()
+        self.list_widget.setMinimumHeight(140)
+        self.list_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        layout.addWidget(self.list_widget, 1)
+
         self.delete_btn = QPushButton("删除选中")
         self.delete_btn.setObjectName("danger")
         self.delete_btn.clicked.connect(self._delete_selected)
+        layout.addWidget(self.delete_btn)
+
         self.extract_btn = QPushButton("提取到电脑")
         self.extract_btn.clicked.connect(self._extract_selected)
-        self.stop_btn = QPushButton("停止")
-        self.stop_btn.setObjectName("danger")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self._stop_pull)
-        action_row.addWidget(self.refresh_logs_btn)
-        action_row.addWidget(self.view_btn)
-        action_row.addWidget(self.delete_btn)
-        action_row.addWidget(self.extract_btn)
-        action_row.addWidget(self.stop_btn)
-        action_row.addStretch(1)
-        layout.addLayout(action_row)
+        layout.addWidget(self.extract_btn)
 
+        layout.addWidget(_label("提取保存到"))
         save_row = QHBoxLayout()
-        save_row.addWidget(QLabel("提取保存到："))
+        save_row.setSpacing(6)
         self.save_dir_edit = QLineEdit(self.state.config.get("save_dir", ""))
         save_row.addWidget(self.save_dir_edit, 1)
-        browse_btn = QPushButton("浏览...")
-        browse_btn.setObjectName("secondary")
+        browse_btn = QPushButton("…")
+        browse_btn.setObjectName("iconButton")
+        browse_btn.setFixedWidth(32)
+        browse_btn.setToolTip("浏览...")
         browse_btn.clicked.connect(self._choose_save_dir)
         save_row.addWidget(browse_btn)
         layout.addLayout(save_row)
 
         self.status_label = QLabel("选择应用包名后点击「刷新日志列表」扫描手机上的 .log / .txt 文件。")
         self.status_label.setObjectName("hint")
+        self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
         self.progress = QProgressBar()
         self.progress.setFormat("提取进度 %p%")
         layout.addWidget(self.progress)
 
-        splitter = QSplitter(Qt.Vertical)
-        self.list_widget = QListWidget()
-        self.list_widget.setMaximumHeight(260)
-        splitter.addWidget(self.list_widget)
+        # 右：日志内容展示区，和「实时日志」共享同一套代码块风格（logView）
+        right = QWidget()
+        right.setObjectName("logPanelOutput")
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(10, 0, 0, 0)
+        right_layout.setSpacing(6)
+        right_layout.addWidget(_label("日志内容"))
 
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("logView")
         self.log_view.setReadOnly(True)
         self.log_view.setPlaceholderText("选中日志文件后点击「查看选中」，内容将从手机读取并显示在此处。")
-        splitter.addWidget(self.log_view)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 2)
-        layout.addWidget(splitter, 1)
+        self.log_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        right_layout.addWidget(self.log_view, 1)
+
+        splitter.addWidget(left)
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([340, 760])
+        left.setMinimumWidth(280)
+        left.setMaximumWidth(440)
 
     def _on_device_changed(self, _serial):
         ios = self.state.is_ios()
@@ -207,6 +245,7 @@ class PhoneLogPanel(QWidget):
         self._rows.clear()
         for e in entries:
             row = LogFileRow(e)
+            row.double_clicked.connect(self._view_entry)
             item = QListWidgetItem()
             item.setSizeHint(row.sizeHint())
             self.list_widget.addItem(item)
@@ -232,17 +271,9 @@ class PhoneLogPanel(QWidget):
                 selected = [widget.entry]
         return selected
 
-    def _view_selected(self):
-        entries = self._selected_entries()
-        if not entries:
-            QMessageBox.information(self, "提示", "请先勾选或选中一个日志文件。")
-            return
-        if len(entries) > 1:
-            QMessageBox.information(self, "提示", "一次只能查看一个文件，将显示第一个选中项。")
-        entry = entries[0]
+    def _view_entry(self, entry: RemoteEntry):
         serial = self.state.current_serial
         self.status_label.setText(f"正在读取：{entry.name}...")
-        self.view_btn.setEnabled(False)
 
         def work():
             bundle = self._current_bundle_id(entry)
@@ -251,12 +282,10 @@ class PhoneLogPanel(QWidget):
             )
 
         def on_ok(text: str):
-            self.view_btn.setEnabled(True)
             self.log_view.setPlainText(text)
             self.status_label.setText(f"已加载：{entry.full_path}")
 
         def on_err(err: str):
-            self.view_btn.setEnabled(True)
             self.status_label.setText(f"读取失败：{err}")
             QMessageBox.warning(self, "读取失败", err)
 
@@ -328,13 +357,11 @@ class PhoneLogPanel(QWidget):
         s.finished.connect(self._on_pull_finished)
         s.failed.connect(self._on_pull_failed)
         self.extract_btn.setEnabled(False)
-        self.stop_btn.setEnabled(True)
         self.progress.setValue(0)
         threading.Thread(target=self.worker.run, daemon=True).start()
 
     def _on_pull_finished(self, total: int, success: int, fail: int, elapsed: float, local_root: str):
         self.extract_btn.setEnabled(True)
-        self.stop_btn.setEnabled(False)
         self.progress.setValue(100)
         self.status_label.setText(
             f"提取完成：成功 {success}/{total}，失败 {fail}，用时 {elapsed:.1f} 秒。"
@@ -351,10 +378,4 @@ class PhoneLogPanel(QWidget):
 
     def _on_pull_failed(self, err: str):
         self.extract_btn.setEnabled(True)
-        self.stop_btn.setEnabled(False)
         QMessageBox.warning(self, "提取失败", err)
-
-    def _stop_pull(self):
-        if self.worker:
-            self.worker.stop()
-            self.status_label.setText("正在停止...")

@@ -124,6 +124,15 @@ class AdbBackend:
         except AdbError as exc:
             raise DeviceError(str(exc)) from exc
 
+    def read_remote_prefix(self, serial: str, remote_path: str, max_bytes: int = 384 * 1024) -> bytes:
+        try:
+            return self._adb.read_remote_prefix(serial, remote_path, max_bytes=max_bytes)
+        except AdbError as exc:
+            raise DeviceError(str(exc)) from exc
+
+    def thumb_cache_path(self, serial: str, remote_path: str) -> str:
+        return self._adb.thumb_cache_path(serial, remote_path)
+
     def remove_remote_file(self, serial: str, remote_path: str, bundle_id: str = "") -> None:
         del bundle_id
         self._adb.remove_remote_file(serial, remote_path)

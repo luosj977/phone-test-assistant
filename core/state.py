@@ -32,7 +32,20 @@ class AppState(QObject):
         self.registry.set_adb_path(path)
         self.config.set("adb_path", path)
 
+    @staticmethod
+    def _snapshot(devices: List[Device]) -> tuple:
+        return tuple((d.platform, d.serial, d.state, d.model, d.transport_id) for d in devices)
+
     def set_devices(self, devices: List[Device]):
+        """更新设备列表。
+
+        轮询（DeviceBar 每 4 秒一次）经常返回与上次完全相同的结果，此时
+        绝不应该广播信号——否则每个订阅者（设备栏下拉框、文件管理相册等）
+        都会做一次无意义的重建/重载，表现为周期性闪烁。
+        """
+        prev_snapshot = self._snapshot(self.devices)
+        prev_serial, prev_platform = self.current_serial, self.current_platform
+
         self.devices = devices
         keys = [(d.platform, d.serial) for d in devices]
         current_key = (self.current_platform, self.current_serial)
@@ -47,8 +60,14 @@ class AppState(QObject):
             else:
                 self.current_serial = None
                 self.current_platform = None
+
+        # 只有真正切换了当前设备才通知订阅者；避免因单次轮询抖动
+        # （adb/pymobiledevice3 偶发慢一拍）导致相册被无谓清空重载。
+        if (self.current_serial, self.current_platform) != (prev_serial, prev_platform):
             self.current_device_changed.emit(self.current_serial)
-        self.devices_updated.emit(devices)
+
+        if self._snapshot(devices) != prev_snapshot:
+            self.devices_updated.emit(devices)
 
     def set_current_device(self, serial: Optional[str], platform: Optional[str] = None):
         if platform is None and serial:

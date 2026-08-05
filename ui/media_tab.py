@@ -1,4 +1,4 @@
-"""截图 / 录屏标签页：浏览手机文件，缩略图预览，一键提取最新截图与录屏。"""
+"""文件管理标签页：左侧目录树 + 右侧媒体相册 / 文件列表。"""
 from __future__ import annotations
 
 import os
@@ -7,274 +7,509 @@ import threading
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox,
-    QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMessageBox,
-    QProgressBar,
     QPushButton,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
 from core.adb_manager import guess_file_type
+from core.browse_roots import browse_roots, resolve_default_root
 from core.models import RemoteEntry
 from core.state import AppState
+from ui.components.animated_progress_panel import AnimatedProgressPanel
+from ui.components.collapsible_frame import CollapsibleFrame
+from ui.components.file_list_panel import FileListPanel
+from ui.components.file_tree_panel import FileTreePanel
+from ui.components.media_gallery import MediaGallery
+from ui.components.save_dir_picker import SaveDirPicker
+from ui.components.side_nav_rail import SideNavRail
 from ui.preview_dialogs import ImagePreviewDialog, VideoPreviewDialog
-from ui.remote_file_row import RemoteFileRow
 from ui.remote_thumbnail_loader import RemoteThumbnailLoader
 from workers.async_task import run_async
 from workers.pull_worker import PullWorker
 
+ANDROID_PATH_PREFIXES = ("/sdcard", "/storage", "/mnt")
+IOS_DCIM_ROOT = "/DCIM"
+
 
 class MediaTab(QWidget):
+    """文件管理工作区（类名保留 MediaTab 以兼容 MainWindow 引用）。"""
+
     def __init__(self, state: AppState, parent=None):
         super().__init__(parent)
+        self._pending_listing: list[RemoteEntry] = []
         self.state = state
         self._tasks = []
-        self.current_path = "/sdcard/Pictures/Screenshots"
+        self.current_path = ""
+        self.work_root = ""
         self.worker: PullWorker | None = None
-        self._rows: dict[str, RemoteFileRow] = {}
-        self._quick_buttons: list[QPushButton] = []
+        self._view_mode = "images"  # images | folders
+        self._last_entries: list[RemoteEntry] = []
+        self._last_device_key: tuple | None = None
+        self._navigating_default = False
+        self._nav_expanded = True
+        self._nav_expanded_width = 240
         self._build_ui()
         self.state.current_device_changed.connect(self._on_device_changed)
+        self.state.devices_updated.connect(self._on_devices_updated)
 
-    def _media_platform(self) -> str:
+    def _platform_key(self) -> str:
         return "ios" if self.state.is_ios() else "android"
 
-    def _quick_paths(self) -> list[tuple[str, str]]:
-        items = self.state.config.get_media_shortcuts(self._media_platform())
-        # 同路径只显示一条；标签含「(备用)」的仅参与一键提取，不占快捷按钮
-        seen: set[str] = set()
-        result: list[tuple[str, str]] = []
-        for item in items:
-            if "(备用)" in item["label"]:
-                continue
-            path = item["path"]
-            if path in seen:
-                continue
-            seen.add(path)
-            result.append((item["label"], path))
-        return result
+    def _device_model(self) -> str:
+        dev = self.state.get_current_device()
+        return (dev.model if dev else "") or ""
 
     def refresh_shortcuts_from_settings(self):
-        self._rebuild_quick_buttons()
-        paths = self._quick_paths()
-        if paths and self.state.is_current_ready():
-            # 配置变更后保持当前浏览路径；若为空则跳到第一条快捷目录
-            if not self.current_path:
-                self.navigate_to(paths[0][1])
-
+        """设置页修改媒体快捷目录后的回调；新 UI 无快捷按钮，一键提取会即时读配置。"""
+        return
     def _default_path(self) -> str:
-        paths = self._quick_paths()
-        return paths[0][1]
+        return resolve_default_root(self._platform_key(), self._device_model())
+
+    @staticmethod
+    def _is_android_path(path: str) -> bool:
+        norm = (path or "").strip()
+        return any(norm.startswith(prefix) for prefix in ANDROID_PATH_PREFIXES)
+
+    def _resolve_browse_path(self, serial: str, preferred: str = "") -> str:
+        backend = self.state.get_backend()
+        path = (preferred or self._default_path()).strip() or self._default_path()
+        if self.state.is_ios():
+            if self._is_android_path(path):
+                path = IOS_DCIM_ROOT
+            try:
+                entries = backend.list_dir(serial, IOS_DCIM_ROOT)
+            except Exception:
+                return path
+            if path.rstrip("/") == IOS_DCIM_ROOT:
+                for entry in entries:
+                    if entry.is_dir and not entry.name.startswith("."):
+                        return entry.full_path
+        return path
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 6)
+        layout.setSpacing(6)
 
-        quick_extract_row = QHBoxLayout()
+        # 工具栏（右上角：折叠目录）——默认无强调色
+        toolbar = QHBoxLayout()
         self.latest_shot_btn = QPushButton("一键提取最新截图")
+        self.latest_shot_btn.setObjectName("ghost")
         self.latest_shot_btn.clicked.connect(lambda: self._pull_recent("screenshot"))
-        quick_extract_row.addWidget(self.latest_shot_btn)
+        toolbar.addWidget(self.latest_shot_btn)
         self.latest_rec_btn = QPushButton("一键提取最新录屏")
-        self.latest_rec_btn.setObjectName("secondary")
+        self.latest_rec_btn.setObjectName("ghost")
         self.latest_rec_btn.clicked.connect(lambda: self._pull_recent("recording"))
-        quick_extract_row.addWidget(self.latest_rec_btn)
-        quick_extract_row.addStretch(1)
-        layout.addLayout(quick_extract_row)
+        toolbar.addWidget(self.latest_rec_btn)
+        toolbar.addSpacing(12)
+        refresh_btn = QPushButton("刷新")
+        refresh_btn.setObjectName("ghost")
+        refresh_btn.clicked.connect(self._refresh_current)
+        toolbar.addWidget(refresh_btn)
+        toolbar.addStretch(1)
+        self.nav_toggle_btn = QPushButton("‹ 折叠目录")
+        self.nav_toggle_btn.setObjectName("ghost")
+        self.nav_toggle_btn.setToolTip("折叠左侧根目录与目录树")
+        self.nav_toggle_btn.clicked.connect(self._toggle_nav)
+        toolbar.addWidget(self.nav_toggle_btn)
+        layout.addLayout(toolbar)
 
-        quick_row = QHBoxLayout()
-        quick_row.addWidget(QLabel("快捷位置："))
-        self.quick_row_layout = quick_row
-        layout.addLayout(quick_row)
-        self._rebuild_quick_buttons()
+        # 主分割：树 / 竖条 | 右侧内容
+        self.main_split = QSplitter(Qt.Horizontal)
+        self.tree_panel = FileTreePanel(self._list_dirs_for_tree)
+        self.tree_panel.setMinimumWidth(180)
+        self.tree_panel.setMaximumWidth(380)
+        self.tree_panel.directory_selected.connect(self._on_tree_directory)
 
-        path_row = QHBoxLayout()
-        up_btn = QPushButton("上级目录")
-        up_btn.setObjectName("secondary")
-        up_btn.clicked.connect(self._go_up)
-        path_row.addWidget(up_btn)
-        self.path_edit = QLineEdit(self.current_path)
-        self.path_edit.returnPressed.connect(lambda: self.navigate_to(self.path_edit.text().strip()))
-        path_row.addWidget(self.path_edit, 1)
-        go_btn = QPushButton("前往")
-        go_btn.clicked.connect(lambda: self.navigate_to(self.path_edit.text().strip()))
-        path_row.addWidget(go_btn)
-        self.filter_combo = QComboBox()
-        self.filter_combo.addItems(["全部文件", "仅图片", "仅视频"])
-        self.filter_combo.currentIndexChanged.connect(lambda _i: self._reload_current())
-        path_row.addWidget(self.filter_combo)
-        layout.addLayout(path_row)
+        self.nav_rail = SideNavRail()
+        self.nav_rail.expand_clicked.connect(lambda: self._set_nav_expanded(True))
+        self.nav_rail.hide()
 
-        self.list_widget = QListWidget()
-        self.list_widget.setSpacing(3)
-        layout.addWidget(self.list_widget, 1)
+        self.nav_host = QWidget()
+        self.nav_host_layout = QVBoxLayout(self.nav_host)
+        self.nav_host_layout.setContentsMargins(0, 0, 0, 0)
+        self.nav_host_layout.setSpacing(0)
+        self.nav_host_layout.addWidget(self.tree_panel, 1)
+        self.nav_host_layout.addWidget(self.nav_rail, 1)
+        self.main_split.addWidget(self.nav_host)
 
-        select_row = QHBoxLayout()
-        check_all_btn = QPushButton("全选")
-        check_all_btn.setObjectName("secondary")
-        check_all_btn.clicked.connect(lambda: self._set_all_checked(True))
-        uncheck_all_btn = QPushButton("全不选")
-        uncheck_all_btn.setObjectName("secondary")
-        uncheck_all_btn.clicked.connect(lambda: self._set_all_checked(False))
-        select_row.addWidget(check_all_btn)
-        select_row.addWidget(uncheck_all_btn)
-        select_row.addStretch(1)
-        layout.addLayout(select_row)
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        # 与左侧分割线拉开间距，避免文字贴边
+        right_layout.setContentsMargins(14, 0, 4, 0)
+        right_layout.setSpacing(8)
 
-        save_row = QHBoxLayout()
-        save_row.addWidget(QLabel("保存到本地："))
-        self.save_dir_edit = QLineEdit(self.state.get_platform_save_dir())
-        save_row.addWidget(self.save_dir_edit, 1)
-        browse_btn = QPushButton("浏览...")
-        browse_btn.setObjectName("secondary")
-        browse_btn.clicked.connect(self._choose_save_dir)
-        save_row.addWidget(browse_btn)
-        layout.addLayout(save_row)
+        self.path_label = QLabel("当前目录：—")
+        self.path_label.setObjectName("hint")
+        right_layout.addWidget(self.path_label)
+
+        self.gallery = MediaGallery()
+        self.gallery.selection_changed.connect(self._update_batch_label)
+        self.gallery.preview_requested.connect(self._on_preview)
+        self.gallery.thumbs_needed.connect(self._on_thumbs_needed)
+        self.images_frame = CollapsibleFrame("图片", self.gallery)
+        self.images_frame.activated.connect(lambda: self._set_view_mode("images"))
+        self.images_sel_label = QLabel("")
+        self.images_sel_label.setObjectName("hint")
+        self.images_frame.set_header_actions(self._make_select_actions("images"))
+        right_layout.addWidget(self.images_frame, 1)
+
+        self.file_list = FileListPanel()
+        self.file_list.selection_changed.connect(self._update_batch_label)
+        self.file_list.open_directory.connect(self.navigate_to)
+        self.file_list.extract_requested.connect(self._on_extract_one)
+        self.file_list.preview_requested.connect(self._on_preview)
+        self.folders_frame = CollapsibleFrame("文件夹", self.file_list)
+        self.folders_frame.activated.connect(lambda: self._set_view_mode("folders"))
+        self.folders_sel_label = QLabel("")
+        self.folders_sel_label.setObjectName("hint")
+        self.folders_frame.set_header_actions(self._make_select_actions("folders"))
+        right_layout.addWidget(self.folders_frame, 0)
+
+        self.main_split.addWidget(right)
+        self.main_split.setStretchFactor(0, 0)
+        self.main_split.setStretchFactor(1, 1)
+        self.main_split.setSizes([240, 760])
+        self.main_split.setHandleWidth(3)
+        layout.addWidget(self.main_split, 1)
+
+        self.images_frame.set_expanded(True, animate=False)
+        self.folders_frame.set_expanded(False, animate=False)
+
+        # 提取 Frame：仅「提取选中项」使用强调色
+        extract_frame = QFrame()
+        extract_frame.setObjectName("extractFrame")
+        extract_layout = QVBoxLayout(extract_frame)
+        extract_layout.setContentsMargins(10, 8, 10, 8)
+        extract_layout.setSpacing(6)
+
+        extract_title_row = QHBoxLayout()
+        extract_title_row.setSpacing(12)
+        extract_title = QLabel("提取文件")
+        extract_title.setObjectName("extractFrameTitle")
+        extract_title_row.addWidget(extract_title)
+        self.batch_label = QLabel("未选择")
+        self.batch_label.setObjectName("hint")
+        extract_title_row.addWidget(self.batch_label)
+        extract_title_row.addStretch(1)
+        extract_layout.addLayout(extract_title_row)
 
         action_row = QHBoxLayout()
+        action_row.setSpacing(8)
         self.extract_btn = QPushButton("提取选中项")
+        self.extract_btn.setObjectName("primary")
         self.extract_btn.clicked.connect(self._start_pull_selected)
-        self.extract_folder_btn = QPushButton("提取整个当前目录")
-        self.extract_folder_btn.setObjectName("secondary")
+        action_row.addWidget(self.extract_btn)
+        self.extract_folder_btn = QPushButton("提取当前目录")
+        self.extract_folder_btn.setObjectName("ghost")
         self.extract_folder_btn.clicked.connect(self._start_pull_current_folder)
+        action_row.addWidget(self.extract_folder_btn)
         self.stop_btn = QPushButton("停止")
         self.stop_btn.setObjectName("danger")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop_pull)
-        action_row.addWidget(self.extract_btn)
-        action_row.addWidget(self.extract_folder_btn)
         action_row.addWidget(self.stop_btn)
-        layout.addLayout(action_row)
+        action_row.addStretch(1)
+        extract_layout.addLayout(action_row)
 
-        self.status_label = QLabel("就绪")
-        self.status_label.setObjectName("hint")
-        layout.addWidget(self.status_label)
+        self.save_picker = SaveDirPicker("保存到本地：", self.state.get_platform_save_dir())
+        self.save_picker.path_changed.connect(self.state.set_platform_save_dir)
+        extract_layout.addWidget(self.save_picker)
 
-        self.overall_progress = QProgressBar()
-        self.overall_progress.setFormat("总进度 %p%")
-        layout.addWidget(self.overall_progress)
+        self.transfer = AnimatedProgressPanel()
+        extract_layout.addWidget(self.transfer)
+        layout.addWidget(extract_frame)
 
-        self.current_file_label = QLabel("")
-        self.current_file_label.setObjectName("hint")
-        layout.addWidget(self.current_file_label)
-        self.current_progress = QProgressBar()
-        self.current_progress.setFormat("当前文件 %p%")
-        layout.addWidget(self.current_progress)
-
-        backend = self.state.get_backend() if self.state.is_current_ready() else self.state.registry.android
+        backend = self.state.registry.android
         serial = self.state.current_serial or ""
         self.thumb_loader = RemoteThumbnailLoader(backend, serial, self)
         self.thumb_loader.thumbnail_ready.connect(self._on_thumb_ready)
+        self.thumb_loader.thumbnail_failed.connect(self._on_thumb_failed)
 
-        self.current_path = self._default_path()
-        self.navigate_to(self.current_path)
+    def _toggle_nav(self):
+        self._set_nav_expanded(not self._nav_expanded)
 
-    def _rebuild_quick_buttons(self):
-        for btn in self._quick_buttons:
-            self.quick_row_layout.removeWidget(btn)
-            btn.deleteLater()
-        self._quick_buttons.clear()
-        for label, path in self._quick_paths():
-            btn = QPushButton(label)
-            btn.setObjectName("secondary")
-            btn.clicked.connect(lambda _=False, p=path: self.navigate_to(p))
-            self.quick_row_layout.addWidget(btn)
-            self._quick_buttons.append(btn)
-        self.quick_row_layout.addStretch(1)
+    def _set_nav_expanded(self, expanded: bool):
+        self._nav_expanded = expanded
+        sizes = self.main_split.sizes()
+        total = sum(sizes) or 1000
+        if expanded:
+            self.nav_rail.hide()
+            self.tree_panel.show()
+            self.nav_host.setMinimumWidth(180)
+            self.nav_host.setMaximumWidth(380)
+            width = max(180, min(self._nav_expanded_width, 380))
+            self.main_split.setSizes([width, max(400, total - width)])
+            self.nav_toggle_btn.setText("‹ 折叠目录")
+            self.nav_toggle_btn.setToolTip("折叠左侧根目录与目录树")
+        else:
+            if sizes[0] > 50:
+                self._nav_expanded_width = sizes[0]
+            self.tree_panel.hide()
+            self.nav_rail.show()
+            self.nav_host.setMinimumWidth(36)
+            self.nav_host.setMaximumWidth(36)
+            self.main_split.setSizes([36, max(400, total - 36)])
+            self.nav_toggle_btn.setText("› 展开目录")
+            self.nav_toggle_btn.setToolTip("展开左侧根目录与目录树")
+
+    def _list_dirs_for_tree(self, path: str) -> list[RemoteEntry]:
+        if not self.state.is_current_ready():
+            return []
+        dev = self.state.get_current_device()
+        return self.state.get_backend().list_dir(dev.serial, path)
+
+    def _make_select_actions(self, which: str) -> list[QWidget]:
+        """展示 Frame 标题栏：全选 / 取消（融入列表，不与提取同级）。"""
+        sel_label = self.images_sel_label if which == "images" else self.folders_sel_label
+        select_btn = QPushButton("全选")
+        select_btn.setObjectName("ghost")
+        select_btn.setFixedHeight(24)
+        select_btn.clicked.connect(lambda: self._select_in(which, True))
+        clear_btn = QPushButton("取消")
+        clear_btn.setObjectName("ghost")
+        clear_btn.setFixedHeight(24)
+        clear_btn.clicked.connect(lambda: self._select_in(which, False))
+        return [sel_label, select_btn, clear_btn]
+
+    def _select_in(self, which: str, checked: bool):
+        if which == "folders":
+            self.file_list.set_all_selected(checked)
+        else:
+            self.gallery.set_all_selected(checked)
+
+    def _set_view_mode(self, mode: str, animate: bool = True):
+        """手风琴切换：展开一侧时自动收起另一侧。"""
+        if mode not in ("images", "folders"):
+            return
+        if mode == self._view_mode and (
+            (mode == "images" and self.images_frame.is_expanded())
+            or (mode == "folders" and self.folders_frame.is_expanded())
+        ):
+            return
+        self._view_mode = mode
+        images_on = mode == "images"
+        self.images_frame.set_expanded(images_on, animate=animate)
+        self.folders_frame.set_expanded(not images_on, animate=animate)
+
+        # 布局 stretch：展开的框吃掉剩余高度
+        parent_layout = self.images_frame.parentWidget().layout()
+        if isinstance(parent_layout, QVBoxLayout):
+            parent_layout.setStretchFactor(self.images_frame, 1 if images_on else 0)
+            parent_layout.setStretchFactor(self.folders_frame, 0 if images_on else 1)
+
+        if images_on:
+            self.file_list.clear_selection()
+        else:
+            self.gallery.clear_selection()
+            pending = getattr(self, "_pending_listing", None)
+            if pending is not None and self.file_list.list_widget.count() == 0:
+                self.file_list.set_entries(pending)
+        self._update_batch_label()
+
+    def _on_devices_updated(self, devices: list):
+        if devices and self.state.is_current_ready() and not self.current_path:
+            self._navigate_default()
 
     def _on_device_changed(self, _serial):
         dev = self.state.get_current_device()
-        if dev and self.state.is_current_ready():
+        key = (dev.platform, dev.serial) if dev else None
+        if key == self._last_device_key:
+            # 同一台设备的重复通知（多来自设备轮询抖动），不要清空相册重载
+            return
+        self._last_device_key = key
+
+        self.tree_panel.clear_cache()
+        if self.state.is_current_ready():
             self.thumb_loader.set_backend(self.state.get_backend(), dev.serial)
-            self._rebuild_quick_buttons()
-            self.current_path = self._default_path()
-            self.save_dir_edit.setText(self.state.get_platform_save_dir())
-            self.navigate_to(self.current_path)
+            self.save_picker.set_path(self.state.get_platform_save_dir())
+            self._navigate_default()
+        else:
+            self.current_path = ""
+            self.work_root = ""
+            self.gallery.clear()
+            self.file_list.clear()
+            self._reset_media_counts()
+            self.path_label.setText("当前目录：—")
+            self.transfer.set_status("请先连接设备")
 
-    def _current_type_filter(self):
-        idx = self.filter_combo.currentIndex()
-        return {0: None, 1: "image", 2: "video"}.get(idx)
+    def _navigate_default(self):
+        """默认进入相册根目录，左侧根目录下拉可切换。"""
+        if not self.state.is_current_ready():
+            return
+        if self._navigating_default:
+            # 防止递归死循环：下面 tree_panel.set_roots(...) 会选中并 emit
+            # directory_selected("/DCIM")，这会被 navigate_to() 判定为裸的
+            # iOS 相册根目录，从而再次调用本方法。如果不挡住，就会
+            # set_roots -> navigate_to -> _navigate_default -> set_roots -> ...
+            # 无限循环下去，表现为目录树/相册持续闪烁刷新。
+            return
+        self._navigating_default = True
+        platform = self._platform_key()
+        model = self._device_model()
+        roots = browse_roots(platform, model)
+        preferred = resolve_default_root(platform, model)
+        self.transfer.set_status("正在定位相册目录...")
 
-    def navigate_to(self, path: str):
+        def work():
+            return self._resolve_browse_path(self.state.current_serial, preferred)
+
+        def on_ok(resolved: str):
+            try:
+                self.work_root = resolved
+                # iOS 可能落到 DCIM 子卷；同步到根列表
+                root_paths = [p for _, p in roots]
+                if resolved not in root_paths and platform == "ios":
+                    # 仍用配置的相册根作为树根，导航到 resolved
+                    self.tree_panel.set_roots(roots, preferred)
+                    self.navigate_to(resolved, sync_tree=False)
+                else:
+                    self.tree_panel.set_roots(roots, resolved if resolved in root_paths else preferred)
+            finally:
+                self._navigating_default = False
+
+        def on_err(err: str):
+            self.transfer.set_status(f"加载失败：{err}")
+            self.tree_panel.set_roots(roots, preferred)
+            self._navigating_default = False
+
+        self._tasks.append(run_async(work, on_success=on_ok, on_error=on_err))
+
+    def _on_tree_directory(self, path: str):
+        self.navigate_to(path, sync_tree=False)
+
+    def navigate_to(self, path: str, sync_tree: bool = True):
         if not path:
             return
         if not self.state.is_current_ready():
             QMessageBox.warning(self, "提示", "当前没有可用设备，请先连接手机。")
             return
-        self.current_path = path.rstrip("/") or "/"
-        self.path_edit.setText(self.current_path)
+        if self.state.is_ios() and self._is_android_path(path):
+            self._navigate_default()
+            return
+        norm = path.rstrip("/") or "/"
+        if self.state.is_ios() and norm == IOS_DCIM_ROOT:
+            self._navigate_default()
+            return
+        self.current_path = norm
+        self.path_label.setText(f"当前目录：{self.current_path}")
+        if sync_tree:
+            self.tree_panel.select_path(norm)
         self._reload_current()
 
-    def _go_up(self):
-        if self.current_path in ("/", ""):
-            return
-        parent = self.current_path.rsplit("/", 1)[0]
-        self.navigate_to(parent or "/")
+    def _refresh_current(self):
+        if self.current_path:
+            self.tree_panel.invalidate(self.current_path)
+            self._reload_current()
 
     def _reload_current(self):
         dev = self.state.get_current_device()
-        if not dev:
+        if not dev or not self.current_path:
             return
-        self.list_widget.clear()
-        self._rows.clear()
-        self.thumb_loader.cancel_all()
-        self.status_label.setText("正在加载目录...")
+        self.gallery.clear()
+        self.file_list.clear()
+        self._reset_media_counts()
+        self.thumb_loader.reset_cache()
+        self.transfer.set_status("正在加载目录...")
         backend = self.state.get_backend()
-        task = run_async(
-            backend.list_dir,
-            on_success=self._populate_list,
-            on_error=lambda err: self.status_label.setText(f"加载失败：{err}"),
-            args=(dev.serial, self.current_path),
+        self._tasks.append(
+            run_async(
+                backend.list_dir,
+                on_success=self._populate,
+                on_error=self._on_list_dir_error,
+                args=(dev.serial, self.current_path),
+            )
         )
-        self._tasks.append(task)
 
-    def _populate_list(self, entries: list[RemoteEntry]):
-        self.list_widget.clear()
-        self._rows.clear()
-        type_filter = self._current_type_filter()
-        shown = 0
-        dev = self.state.get_current_device()
-        for e in entries:
-            if not e.is_dir and type_filter:
-                if guess_file_type(e.name) != type_filter:
-                    continue
-            shown += 1
-            row = RemoteFileRow(e)
-            row.preview_clicked.connect(self._on_preview)
-            row.delete_clicked.connect(self._on_delete)
-            row.extract_clicked.connect(self._on_extract_one)
-            row.open_dir_clicked.connect(lambda entry: self.navigate_to(entry.full_path))
-            item = QListWidgetItem()
-            item.setSizeHint(row.sizeHint())
-            self.list_widget.addItem(item)
-            self.list_widget.setItemWidget(item, row)
-            self._rows[e.full_path] = row
-            if not e.is_dir and guess_file_type(e.name) in ("image", "video") and dev:
-                self.thumb_loader.request(e.full_path)
-        self.status_label.setText(f"当前目录：{self.current_path}  (共 {shown} 项)")
+    def _on_list_dir_error(self, err: str):
+        if self.state.is_ios() and self._is_android_path(self.current_path):
+            self._navigate_default()
+            return
+        self.transfer.set_status(f"加载失败：{err}")
+        QMessageBox.warning(self, "加载失败", err)
+
+    def _populate(self, entries: list[RemoteEntry]):
+        self._last_entries = [e for e in entries if not e.name.startswith(".")]
+        media: list[RemoteEntry] = []
+        listing: list[RemoteEntry] = []
+        for e in self._last_entries:
+            listing.append(e)
+            if not e.is_dir and guess_file_type(e.name) in ("image", "video"):
+                media.append(e)
+        # 按文件名倒序：设备相册命名一般随时间递增（IMG_xxx/序号），
+        # 倒序即最新拍摄/截图的内容排在最前面。
+        media.sort(key=lambda e: e.name.lower(), reverse=True)
+        listing.sort(key=lambda e: (not e.is_dir, e.name.lower()))
+
+        self._pending_listing = listing
+        self.gallery.set_entries(media)
+        # 图片模式下不创建文件行（118+ 行控件会卡主线程）；切到文件夹时再填充
+        if self._view_mode == "folders":
+            self.file_list.set_entries(listing)
+        else:
+            self.file_list.clear()
+        self.images_frame.set_count(len(media))
+        self.folders_frame.set_count(len(listing))
+        self._update_batch_label()
+        self.transfer.set_status(
+            f"当前目录：{self.current_path}  ·  图片 {len(media)}  ·  条目 {len(listing)}"
+        )
+
+    def _on_thumbs_needed(self, paths: list):
+        """仅可见区缩略图；loader 内串行且丢弃滚走的任务。"""
+        if self._view_mode != "images":
+            return
+        self.thumb_loader.prioritize(paths)
 
     def _on_thumb_ready(self, remote_path: str, pixmap):
-        row = self._rows.get(remote_path)
-        if row:
-            row.set_pixmap(pixmap)
+        self.gallery.set_pixmap(remote_path, pixmap)
+
+    def _on_thumb_failed(self, remote_path: str):
+        pass
+
+    def _selected_entries(self) -> list[RemoteEntry]:
+        if self._view_mode == "folders":
+            return list(self.file_list.selected_entries())
+        return list(self.gallery.selected_entries())
+
+    def _reset_media_counts(self):
+        """清空相册/文件列表时，标题栏上的总数与"已选 N"提示要同步清零，
+        否则会残留上一个目录的数字，和"请先连接设备/正在加载"的状态矛盾。"""
+        self.images_frame.set_count(0)
+        self.folders_frame.set_count(0)
+        self._update_batch_label()
+
+    def _update_batch_label(self):
+        img_n = len(self.gallery.selected_entries())
+        folder_n = len(self.file_list.selected_entries())
+        self.images_sel_label.setText(f"已选 {img_n}" if img_n else "")
+        self.folders_sel_label.setText(f"已选 {folder_n}" if folder_n else "")
+
+        selected = self._selected_entries()
+        n = len(selected)
+        if n == 0:
+            self.batch_label.setText("未选择可提取项")
+        else:
+            self.batch_label.setText(f"将提取 {n} 项")
 
     def _on_preview(self, entry: RemoteEntry):
         if not self.state.is_current_ready():
             return
         dev = self.state.get_current_device()
         backend = self.state.get_backend()
-        self.status_label.setText(f"正在加载预览：{entry.name}...")
+        self.transfer.set_status(f"正在加载预览：{entry.name}...")
 
         def work():
             return backend.pull_to_cache(dev.serial, entry.full_path)
 
         def on_ok(local_path: str):
-            self.status_label.setText("就绪")
+            self.transfer.set_status("就绪")
             kind = guess_file_type(entry.name)
             if kind == "image":
                 ImagePreviewDialog(local_path, self).exec()
@@ -284,56 +519,13 @@ class MediaTab(QWidget):
                 QMessageBox.information(self, "预览", f"已下载到：{local_path}")
 
         def on_err(err: str):
-            self.status_label.setText(f"预览失败：{err}")
+            self.transfer.set_status(f"预览失败：{err}")
             QMessageBox.warning(self, "预览失败", err)
 
-        task = run_async(work, on_success=on_ok, on_error=on_err)
-        self._tasks.append(task)
-
-    def _on_delete(self, entry: RemoteEntry):
-        reply = QMessageBox.question(
-            self,
-            "确认删除",
-            f"确定要删除手机上的文件吗？\n{entry.full_path}",
-            QMessageBox.Yes | QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
-            return
-        dev = self.state.get_current_device()
-        backend = self.state.get_backend()
-
-        def work():
-            backend.remove_remote_file(dev.serial, entry.full_path)
-
-        def on_ok(_res):
-            self.status_label.setText(f"已删除：{entry.name}")
-            self._reload_current()
-
-        def on_err(err: str):
-            QMessageBox.warning(self, "删除失败", err)
-
-        task = run_async(work, on_success=on_ok, on_error=on_err)
-        self._tasks.append(task)
+        self._tasks.append(run_async(work, on_success=on_ok, on_error=on_err))
 
     def _on_extract_one(self, entry: RemoteEntry):
         self._start_pull([entry.full_path])
-
-    def _set_all_checked(self, checked: bool):
-        for row in self._rows.values():
-            row.set_checked(checked)
-
-    def _choose_save_dir(self):
-        d = QFileDialog.getExistingDirectory(self, "选择保存目录", self.save_dir_edit.text() or os.path.expanduser("~"))
-        if d:
-            self.save_dir_edit.setText(d)
-            self.state.set_platform_save_dir(d)
-
-    def _checked_paths(self) -> list[str]:
-        paths = []
-        for path, row in self._rows.items():
-            if row.is_checked():
-                paths.append(path)
-        return paths
 
     def _recent_limit(self) -> int:
         return int(self.state.config.get("recent_media_limit", 10) or 10)
@@ -342,7 +534,7 @@ class MediaTab(QWidget):
         if not self.state.is_current_ready():
             QMessageBox.warning(self, "提示", "当前没有可用设备。")
             return
-        save_dir = self.save_dir_edit.text().strip()
+        save_dir = self.save_picker.path()
         if not save_dir:
             QMessageBox.warning(self, "提示", "请先选择本地保存目录。")
             return
@@ -350,43 +542,44 @@ class MediaTab(QWidget):
         backend = self.state.get_backend()
         limit = self._recent_limit()
         label = "截图" if kind == "screenshot" else "录屏"
-        self.status_label.setText(f"正在查找最新{label}...")
+        self.transfer.set_status(f"正在查找最新{label}...")
 
         def work():
-            roots = self.state.config.media_dirs_for_role(self._media_platform(), kind)
+            roots = self.state.config.media_dirs_for_role(self._platform_key(), kind)
             return backend.list_recent_media(dev.serial, kind, limit, roots=roots or None)
 
         def on_ok(entries: list[RemoteEntry]):
             if not entries:
-                self.status_label.setText(f"未找到{label}文件")
+                self.transfer.set_status(f"未找到{label}文件")
                 QMessageBox.information(self, "提示", f"未在手机上找到最近的{label}文件。")
                 return
             paths = [e.full_path for e in entries]
-            self.status_label.setText(f"找到 {len(paths)} 个{label}，开始提取...")
+            self.transfer.set_status(f"找到 {len(paths)} 个{label}，开始提取...")
             self._start_pull(paths)
 
         def on_err(err: str):
-            self.status_label.setText(f"查找失败：{err}")
+            self.transfer.set_status(f"查找失败：{err}")
             QMessageBox.warning(self, "查找失败", err)
 
-        task = run_async(work, on_success=on_ok, on_error=on_err)
-        self._tasks.append(task)
+        self._tasks.append(run_async(work, on_success=on_ok, on_error=on_err))
 
     def _start_pull_selected(self):
-        paths = self._checked_paths()
-        if not paths:
-            QMessageBox.information(self, "提示", "请先勾选要提取的文件或文件夹。")
+        entries = self._selected_entries()
+        if not entries:
+            QMessageBox.information(self, "提示", "请先选择要提取的文件或文件夹。")
             return
-        self._start_pull(paths)
+        self._start_pull([e.full_path for e in entries])
 
     def _start_pull_current_folder(self):
+        if not self.current_path:
+            return
         self._start_pull([self.current_path])
 
     def _start_pull(self, paths: list[str]):
         if not self.state.is_current_ready():
             QMessageBox.warning(self, "提示", "当前没有可用设备。")
             return
-        save_dir = self.save_dir_edit.text().strip()
+        save_dir = self.save_picker.path()
         if not save_dir:
             QMessageBox.warning(self, "提示", "请先选择本地保存目录。")
             return
@@ -396,7 +589,7 @@ class MediaTab(QWidget):
 
         self.worker = PullWorker(self.state.get_backend(), dev, paths, save_dir)
         s = self.worker.signals
-        s.scan_status.connect(self.status_label.setText)
+        s.scan_status.connect(self.transfer.set_status)
         s.file_started.connect(self._on_file_started)
         s.progress.connect(self._on_progress)
         s.file_finished.connect(self._on_file_finished)
@@ -408,28 +601,33 @@ class MediaTab(QWidget):
         self.latest_shot_btn.setEnabled(False)
         self.latest_rec_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
-        self.overall_progress.setValue(0)
-        self.current_progress.setValue(0)
+        self.transfer.start_transfer()
 
         threading.Thread(target=self.worker.run, daemon=True).start()
 
     def _on_file_started(self, remote_path: str, idx: int, total: int):
         name = remote_path.rsplit("/", 1)[-1]
-        self.current_file_label.setText(f"({idx}/{total}) {name}")
+        self.transfer.set_current_file(f"({idx}/{total}) {name}")
 
     def _on_progress(self, overall_pct: int, cur_pct: int, speed: float, elapsed: float):
-        self.overall_progress.setValue(overall_pct)
-        self.current_progress.setValue(cur_pct)
-        speed_str = f"{speed / 1024 / 1024:.2f} MB/s" if speed > 1024 * 1024 else f"{speed / 1024:.1f} KB/s"
-        self.status_label.setText(f"正在提取... 用时 {elapsed:.0f} 秒，速度 {speed_str}")
+        self.transfer.set_progress(overall_pct, cur_pct)
+        speed_str = (
+            f"{speed / 1024 / 1024:.2f} MB/s"
+            if speed > 1024 * 1024
+            else f"{speed / 1024:.1f} KB/s"
+        )
+        self.transfer.set_status(f"正在提取... 用时 {elapsed:.0f} 秒，速度 {speed_str}")
 
     def _on_file_finished(self, remote_path: str, ok: bool, message: str):
         if not ok:
-            self.status_label.setText(f"文件失败：{remote_path.rsplit('/', 1)[-1]} - {message}")
+            self.transfer.set_status(
+                f"文件失败：{remote_path.rsplit('/', 1)[-1]} - {message}"
+            )
 
     def _on_finished(self, total: int, success: int, fail: int, elapsed: float, local_root: str):
         self._reset_buttons()
-        self.status_label.setText(
+        self.transfer.finish_transfer(success=success > 0)
+        self.transfer.set_status(
             f"完成：共 {total} 个文件，成功 {success}，失败 {fail}，用时 {elapsed:.1f} 秒。"
         )
         if success > 0:
@@ -444,7 +642,8 @@ class MediaTab(QWidget):
 
     def _on_failed(self, message: str):
         self._reset_buttons()
-        self.status_label.setText(f"错误：{message}")
+        self.transfer.finish_transfer(success=False)
+        self.transfer.set_status(f"错误：{message}")
         QMessageBox.warning(self, "提取失败", message)
 
     def _reset_buttons(self):
@@ -457,4 +656,4 @@ class MediaTab(QWidget):
     def _stop_pull(self):
         if self.worker:
             self.worker.stop()
-            self.status_label.setText("正在停止...")
+            self.transfer.set_status("正在停止...")

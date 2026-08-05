@@ -5,7 +5,7 @@ import threading
 import traceback
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 
 
 class _Bridge(QObject):
@@ -25,10 +25,11 @@ class AsyncTask:
         kwargs: Optional[dict] = None,
     ):
         self.bridge = _Bridge()
+        # 显式排队到接收者线程，避免后台线程直接进 UI 槽
         if on_success:
-            self.bridge.success.connect(on_success)
+            self.bridge.success.connect(on_success, Qt.ConnectionType.QueuedConnection)
         if on_error:
-            self.bridge.error.connect(on_error)
+            self.bridge.error.connect(on_error, Qt.ConnectionType.QueuedConnection)
         self._func = func
         self._args = args
         self._kwargs = kwargs or {}
@@ -38,7 +39,7 @@ class AsyncTask:
         try:
             result = self._func(*self._args, **self._kwargs)
         except Exception as exc:  # noqa: BLE001 - 需要把任意异常都反馈到 UI
-            self.bridge.error.emit(f"{exc}\n{traceback.format_exc(limit=3)}" if False else str(exc))
+            self.bridge.error.emit(str(exc))
         else:
             self.bridge.success.emit(result)
 
