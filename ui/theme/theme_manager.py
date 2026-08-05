@@ -15,6 +15,8 @@ QWidget {{
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: 14px;
     color: {t["text_primary"]};
+    selection-background-color: {t["selection_bg"]};
+    selection-color: {t["selection_fg"]};
 }}
 
 QMainWindow {{
@@ -246,7 +248,8 @@ QLineEdit, QComboBox, QSpinBox {{
     padding: 5px 8px;
     background: {t["bg_secondary"]};
     color: {t["text_primary"]};
-    selection-background-color: {t["accent"]};
+    selection-background-color: {t["selection_bg"]};
+    selection-color: {t["selection_fg"]};
 }}
 
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
@@ -260,7 +263,8 @@ QComboBox::drop-down {{
 QComboBox QAbstractItemView {{
     background: {t["bg_secondary"]};
     border: 1px solid {t["border_default"]};
-    selection-background-color: {t["accent_muted"]};
+    selection-background-color: {t["selection_bg"]};
+    selection-color: {t["selection_fg"]};
     color: {t["text_primary"]};
 }}
 
@@ -319,6 +323,21 @@ QComboBox#flatCombo QLineEdit {{
     font-weight: 600;
 }}
 
+/* 只读可复制字段：选中复制包名 / Bundle ID */
+QLineEdit#copyableField {{
+    border: 1px solid transparent;
+    border-radius: {t["ctrl_radius"]};
+    background: transparent;
+    padding: 4px 8px;
+    color: {t["text_primary"]};
+    selection-background-color: {t["selection_bg"]};
+    selection-color: {t["selection_fg"]};
+}}
+QLineEdit#copyableField:hover {{
+    background: {t["bg_tertiary"]};
+    border: 1px solid {t["border_default"]};
+}}
+
 QListWidget, QTreeWidget, QPlainTextEdit, QTextEdit, QTreeView {{
     border: 1px solid {t["border_default"]};
     border-radius: {t["ctrl_radius"]};
@@ -332,8 +351,8 @@ QTreeWidget::item, QTreeView::item, QListWidget::item {{
     border-radius: 4px;
 }}
 QTreeWidget::item:selected, QTreeView::item:selected, QListWidget::item:selected {{
-    background: {t["accent_muted"]};
-    color: {t["text_primary"]};
+    background: {t["selection_bg"]};
+    color: {t["selection_fg"]};
 }}
 QTreeWidget::item:hover, QTreeView::item:hover, QListWidget::item:hover {{
     background: {t["bg_tertiary"]};
@@ -348,7 +367,8 @@ QPlainTextEdit#logView {{
     border: 1px solid {t["log_border"]};
     border-radius: {t["card_radius"]};
     padding: 10px 12px;
-    selection-background-color: {t["accent_muted"]};
+    selection-background-color: {t["selection_bg"]};
+    selection-color: {t["selection_fg"]};
 }}
 
 QProgressBar {{

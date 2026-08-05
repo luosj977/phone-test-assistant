@@ -1,11 +1,15 @@
 """日志标签页：App Profile + 实时日志 / 沙盒或手机日志文件。"""
 from __future__ import annotations
 
+from typing import Optional
+
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QStackedWidget,
     QToolButton,
@@ -28,6 +32,7 @@ class LogTab(QWidget):
         self.state = state
         self._tasks = []
         self._applying_profile = False
+        self._runtime_pid: Optional[str] = None
         self._build_ui()
         self.state.current_device_changed.connect(self._on_device_changed)
 
@@ -91,13 +96,44 @@ class LogTab(QWidget):
         mode_picker_layout.addWidget(self.mode_combo)
         mode_picker_layout.addWidget(self.mode_arrow)
         mode_row.addWidget(mode_picker)
+        mode_row.addSpacing(16)
+
+        self.runtime_pkg_label = QLabel("包名：")
+        self.runtime_pkg_label.setObjectName("sectionTitle")
+        mode_row.addWidget(self.runtime_pkg_label)
+        self.runtime_pkg_edit = QLineEdit()
+        self.runtime_pkg_edit.setObjectName("copyableField")
+        self.runtime_pkg_edit.setReadOnly(True)
+        self.runtime_pkg_edit.setFixedHeight(30)
+        self.runtime_pkg_edit.setMinimumWidth(160)
+        self.runtime_pkg_edit.setMaximumWidth(280)
+        self.runtime_pkg_edit.setToolTip("可选中复制包名 / Bundle ID")
+        mode_row.addWidget(self.runtime_pkg_edit)
+
+        self.runtime_pid_label = QLabel("PID —")
+        self.runtime_pid_label.setObjectName("hint")
+        self.runtime_pid_label.setFixedWidth(88)
+        self.runtime_pid_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mode_row.addWidget(self.runtime_pid_label)
+
+        self.refresh_runtime_btn = QPushButton("检测")
+        self.refresh_runtime_btn.setObjectName("secondary")
+        self.refresh_runtime_btn.setFixedSize(56, 30)
+        self.refresh_runtime_btn.setToolTip("检测应用是否运行并刷新 PID")
+        self.refresh_runtime_btn.clicked.connect(self.refresh_runtime_status)
+        mode_row.addWidget(self.refresh_runtime_btn)
         mode_row.addStretch(1)
         layout.addLayout(mode_row)
 
         self.stack = QStackedWidget()
         self.stack.setObjectName("logStack")
         self.live_panel = LiveLogPanel(
-            self.state, self.get_package, self.get_profile, self
+            self.state,
+            self.get_package,
+            self.get_profile,
+            self,
+            get_runtime_pid=self.get_runtime_pid,
+            set_runtime_pid=self.set_runtime_pid,
         )
         self.phone_panel = PhoneLogPanel(
             self.state, self.get_package, self.get_profile, self
@@ -110,6 +146,84 @@ class LogTab(QWidget):
 
         self._reload_profiles()
         self._on_device_changed(None)
+
+    def get_runtime_pid(self) -> Optional[str]:
+        return self._runtime_pid
+
+    def set_runtime_pid(self, pid: Optional[str]) -> None:
+        self._runtime_pid = pid
+        self._set_runtime_pid_display(pid)
+
+    def _sync_runtime_package(self) -> None:
+        pkg = self.get_package()
+        self.runtime_pkg_edit.setText(pkg)
+        self.runtime_pkg_edit.setToolTip(pkg or "请先在上方选择或输入包名")
+
+    def _restyle_runtime_pid(self) -> None:
+        self.runtime_pid_label.style().unpolish(self.runtime_pid_label)
+        self.runtime_pid_label.style().polish(self.runtime_pid_label)
+
+    def _set_runtime_pid_display(self, pid: Optional[str]) -> None:
+        if self.state.is_ios():
+            self.runtime_pid_label.setText("—")
+            self.runtime_pid_label.setToolTip("iOS 使用 Bundle ID 捕获日志，无需 PID")
+            self.runtime_pid_label.setObjectName("hint")
+        elif pid:
+            self.runtime_pid_label.setText(f"PID {pid}")
+            self.runtime_pid_label.setToolTip(f"进程 ID：{pid}")
+            self.runtime_pid_label.setObjectName("statusOk")
+        else:
+            self.runtime_pid_label.setText("未运行")
+            self.runtime_pid_label.setToolTip("请先在手机上打开该应用")
+            self.runtime_pid_label.setObjectName("statusWarn")
+        self._restyle_runtime_pid()
+
+    def _reset_runtime_status(self) -> None:
+        self._runtime_pid = None
+        self._sync_runtime_package()
+        self._set_runtime_pid_display(None)
+
+    def _update_runtime_platform_ui(self) -> None:
+        ios = self.state.is_ios()
+        self.runtime_pkg_label.setText("Bundle ID：" if ios else "包名：")
+        self.runtime_pid_label.setVisible(True)
+        self.refresh_runtime_btn.setVisible(not ios)
+        if ios:
+            self.refresh_runtime_btn.setEnabled(False)
+        else:
+            self.refresh_runtime_btn.setEnabled(True)
+
+    def refresh_runtime_status(self) -> None:
+        if not self.state.is_current_ready() or self.state.is_ios():
+            self._sync_runtime_package()
+            self._set_runtime_pid_display(None)
+            return
+        pkg = self.get_package().strip()
+        self._sync_runtime_package()
+        if not pkg:
+            self._runtime_pid = None
+            self._set_runtime_pid_display(None)
+            return
+        self.refresh_runtime_btn.setEnabled(False)
+        backend = self.state.get_backend()
+        task = run_async(
+            backend.get_pid,
+            on_success=self._on_runtime_pid_result,
+            on_error=self._on_runtime_pid_error,
+            args=(self.state.current_serial, pkg),
+        )
+        self._tasks.append(task)
+
+    def _on_runtime_pid_result(self, pid: Optional[str]) -> None:
+        self.refresh_runtime_btn.setEnabled(True)
+        self.set_runtime_pid(pid)
+
+    def _on_runtime_pid_error(self, _err: str) -> None:
+        self.refresh_runtime_btn.setEnabled(True)
+        self.runtime_pid_label.setText("检测失败")
+        self.runtime_pid_label.setToolTip(str(_err))
+        self.runtime_pid_label.setObjectName("statusErr")
+        self._restyle_runtime_pid()
 
     def _on_log_mode_changed(self, index: int):
         self.stack.setCurrentIndex(index)
@@ -185,7 +299,9 @@ class LogTab(QWidget):
         self.mode_combo.setItemText(
             self.phone_tab_index, "App 沙盒日志" if ios else "手机日志文件"
         )
+        self._update_runtime_platform_ui()
         self._restore_package()
+        self._reset_runtime_status()
         self.live_panel.on_platform_save_dir()
         if ios:
             self.phone_panel._on_device_changed(None)
@@ -200,6 +316,7 @@ class LogTab(QWidget):
             if self.state.is_ios():
                 text = normalize_ios_bundle_id(text)
             self.state.config.set(self.state.package_config_key(), text)
+        self._reset_runtime_status()
         self.live_panel.on_package_changed()
         self.phone_panel.on_package_changed()
 

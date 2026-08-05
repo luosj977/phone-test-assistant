@@ -62,7 +62,7 @@ class DeviceBar(QWidget):
         self.timer.start()
 
         self.state.devices_updated.connect(self._populate_combo)
-        self.refresh_devices()
+        QTimer.singleShot(0, self.refresh_devices)
 
     @staticmethod
     def _snapshot(devices: list[Device]) -> tuple:

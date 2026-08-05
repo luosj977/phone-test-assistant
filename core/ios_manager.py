@@ -11,7 +11,8 @@ import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, List, Literal, Optional
+from types import SimpleNamespace
+from typing import Any, Callable, List, Literal, Optional
 
 from .adb_manager import IMAGE_EXTS, LOG_EXTS, VIDEO_EXTS, guess_file_type
 from .app_profiles import DEFAULT_IOS_LOG_DIRS
@@ -21,24 +22,60 @@ from .models import AppPackage, Device, RemoteEntry, RemoteFile
 
 IOS_AVAILABLE = False
 IOS_IMPORT_ERROR = ""
+_IOS_DEPS: Any = None  # SimpleNamespace | False | None
 
-try:
-    from pymobiledevice3.exceptions import MuxException, NotPairedError
-    from pymobiledevice3.lockdown import LockdownClient, create_using_usbmux
-    from pymobiledevice3.services.afc import AfcService
-    from pymobiledevice3.services.house_arrest import HouseArrestService
-    from pymobiledevice3.usbmux import list_devices as usbmux_list_devices
 
-    IOS_AVAILABLE = True
-except ImportError as exc:  # pragma: no cover
-    MuxException = Exception  # type: ignore
-    NotPairedError = Exception  # type: ignore
-    IOS_IMPORT_ERROR = str(exc)
+def _package_installed(name: str) -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec(name) is not None
+
+
+def _load_ios_deps():
+    """按需加载 pymobiledevice3。lockdown 子模块极慢，启动阶段不应 import。"""
+    global _IOS_DEPS, IOS_AVAILABLE, IOS_IMPORT_ERROR
+    if _IOS_DEPS is False:
+        return None
+    if _IOS_DEPS is not None:
+        return _IOS_DEPS
+    try:
+        from pymobiledevice3.exceptions import MuxException, NotPairedError
+        from pymobiledevice3.lockdown import LockdownClient, create_using_usbmux
+        from pymobiledevice3.services.afc import AfcService
+        from pymobiledevice3.services.house_arrest import HouseArrestService
+        from pymobiledevice3.usbmux import list_devices as usbmux_list_devices
+
+        _IOS_DEPS = SimpleNamespace(
+            MuxException=MuxException,
+            NotPairedError=NotPairedError,
+            LockdownClient=LockdownClient,
+            create_using_usbmux=create_using_usbmux,
+            AfcService=AfcService,
+            HouseArrestService=HouseArrestService,
+            usbmux_list_devices=usbmux_list_devices,
+        )
+        IOS_AVAILABLE = True
+        IOS_IMPORT_ERROR = ""
+    except ImportError as exc:  # pragma: no cover
+        _IOS_DEPS = False
+        IOS_AVAILABLE = False
+        IOS_IMPORT_ERROR = str(exc)
+        return None
+    return _IOS_DEPS
+
+
+def _require_ios_deps():
+    deps = _load_ios_deps()
+    if deps is None:
+        raise DeviceError(ios_dependency_hint())
+    return deps
 
 
 def ios_dependency_hint() -> str:
-    if IOS_AVAILABLE:
+    if _load_ios_deps():
         return "pymobiledevice3 已安装"
+    if _package_installed("pymobiledevice3"):
+        return "pymobiledevice3 已安装，iOS 功能将在首次连接设备时初始化"
     err = IOS_IMPORT_ERROR or "未知"
     if getattr(sys, "frozen", False):
         if "IPython" in err:
@@ -133,7 +170,8 @@ def _translate_ios_error(exc: Exception) -> DeviceError:
             "若仍失败，请：1) 解锁 iPhone 并点「信任此电脑」；2) 开启开发者模式；"
             "3) 以管理员身份运行本程序后重试。"
         )
-    if isinstance(exc, NotPairedError):
+    deps = _load_ios_deps()
+    if deps and isinstance(exc, deps.NotPairedError):
         return DeviceError(
             "iPhone 尚未配对。请解锁手机，在弹出的「信任此电脑」对话框中点信任，然后点击刷新设备。"
         )
@@ -298,7 +336,9 @@ async def _open_house_arrest(serial: str, bundle_id: str):
     bundle_id = normalize_ios_bundle_id(bundle_id)
     lockdown = await _connect_lockdown(serial)
     try:
-        return await HouseArrestService.create(lockdown=lockdown, bundle_id=bundle_id)
+        return await _require_ios_deps().HouseArrestService.create(
+            lockdown=lockdown, bundle_id=bundle_id
+        )
     except Exception as exc:  # noqa: BLE001
         msg = str(exc)
         if "No app with bundle id" in msg or "not found" in msg.lower():
@@ -359,21 +399,22 @@ async def _scan_app_log_files(ha, bundle_id: str, roots: List[str]) -> List[Remo
     return [entry for _, entry in collected]
 
 
-async def _connect_lockdown(serial: str) -> LockdownClient:
-    if not IOS_AVAILABLE:
-        raise DeviceError(ios_dependency_hint())
+async def _connect_lockdown(serial: str):
+    deps = _require_ios_deps()
 
     record = _load_local_pair_record(serial)
     if record:
-        client = await create_using_usbmux(serial=serial, autopair=False, pair_record=record)
+        client = await deps.create_using_usbmux(
+            serial=serial, autopair=False, pair_record=record
+        )
         if client.paired:
             return client
 
-    client = await create_using_usbmux(serial=serial, autopair=False)
+    client = await deps.create_using_usbmux(serial=serial, autopair=False)
     if not client.paired:
         try:
             await client.pair()
-        except MuxException:
+        except deps.MuxException:
             if client.pair_record:
                 _save_local_pair_record(serial, client.pair_record)
                 client.paired = True
@@ -394,26 +435,26 @@ class IosBackend:
     platform: Literal["android", "ios"] = "ios"
 
     def check_ready(self) -> str:
-        if not IOS_AVAILABLE:
-            raise DeviceError(ios_dependency_hint())
+        _require_ios_deps()
         devices = self.list_devices()
         return f"pymobiledevice3 可用（当前 USB 设备 {len(devices)} 台）"
 
-    def _with_afc(self, serial: str) -> "AfcService":
+    def _with_afc(self, serial: str):
         async def inner():
             lockdown = await _connect_lockdown(serial)
-            return AfcService(lockdown), lockdown
+            return _require_ios_deps().AfcService(lockdown), lockdown
 
         afc, _lockdown = _run_async(inner())
         return afc
 
     def list_devices(self) -> List[Device]:
-        if not IOS_AVAILABLE:
+        deps = _load_ios_deps()
+        if deps is None:
             return []
 
         async def inner():
             result: List[Device] = []
-            for dev in await usbmux_list_devices():
+            for dev in await deps.usbmux_list_devices():
                 udid = dev.serial
                 model = ""
                 try:
@@ -439,7 +480,7 @@ class IosBackend:
     def list_dir(self, serial: str, path: str) -> List[RemoteEntry]:
         async def inner():
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             norm = path.rstrip("/") or "/"
             names = await afc.listdir(norm)
             entries: List[RemoteEntry] = []
@@ -467,7 +508,7 @@ class IosBackend:
 
     async def _walk_media_files_async(
         self,
-        afc: AfcService,
+        afc,
         root: str,
         allowed_exts: set[str],
         max_depth: int = 6,
@@ -508,7 +549,7 @@ class IosBackend:
     def list_recent_media(self, serial: str, kind: MediaKind, limit: int = 10) -> List[RemoteEntry]:
         async def inner():
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             allowed = IMAGE_EXTS if kind == "screenshot" else VIDEO_EXTS
             collected = await self._walk_media_files_async(afc, "/DCIM", allowed)
             if kind == "screenshot":
@@ -535,7 +576,7 @@ class IosBackend:
                 async with await _open_house_arrest(serial, bundle_id) as ha:
                     return await self._expand_paths_on_ha(ha, remote_paths, progress_cb, bundle_id)
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             return await self._expand_paths_on_ha(afc, remote_paths, progress_cb, "")
 
         try:
@@ -577,7 +618,7 @@ class IosBackend:
 
     async def _collect_files_async(
         self,
-        afc: AfcService,
+        afc,
         root: str,
         progress_cb: Optional[Callable[[str], None]] = None,
     ) -> list[tuple[str, int]]:
@@ -627,7 +668,7 @@ class IosBackend:
                     data = await ha.get_file_contents(remote_path)
             else:
                 lockdown = await _connect_lockdown(serial)
-                afc = AfcService(lockdown)
+                afc = _require_ios_deps().AfcService(lockdown)
                 data = await afc.get_file_contents(remote_path)
             with open(local_path, "wb") as f:
                 f.write(data)
@@ -669,7 +710,7 @@ class IosBackend:
                     finally:
                         await ha.fclose(handle)
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             handle = await afc.fopen(remote_path, "r")
             try:
                 return await afc.fread(handle, n)
@@ -691,7 +732,7 @@ class IosBackend:
                     await ha.rm(remote_path)
                 return
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             await afc.rm(remote_path)
 
         try:
@@ -853,7 +894,7 @@ class IosBackend:
                     info = await ha.stat(path)
                     return _size_from_stat(info)
             lockdown = await _connect_lockdown(serial)
-            afc = AfcService(lockdown)
+            afc = _require_ios_deps().AfcService(lockdown)
             info = await afc.stat(path)
             return _size_from_stat(info)
 
@@ -879,10 +920,11 @@ IOS_USB_PAIRING_HINT = (
 
 def ios_usb_pairing_hint() -> str:
     """无 iOS 设备枚举时返回配对提示；正常或有 Android 设备时可为空。"""
-    if not IOS_AVAILABLE:
+    deps = _load_ios_deps()
+    if deps is None:
         return ""
     try:
-        devs = _run_async(usbmux_list_devices())
+        devs = _run_async(deps.usbmux_list_devices())
         if devs:
             return ""
         return IOS_USB_PAIRING_HINT
@@ -896,16 +938,15 @@ def ios_usb_pairing_hint() -> str:
 def run_ios_pairing_step(step: str, serial: str = "") -> tuple[bool, str]:
     """配对向导单步检测，返回 (成功, 说明)。"""
     if step == "dependency":
-        if IOS_AVAILABLE:
+        deps = _load_ios_deps()
+        if deps:
             return True, ios_dependency_hint()
         return False, ios_dependency_hint()
 
-    if not IOS_AVAILABLE:
-        return False, ios_dependency_hint()
+    deps = _require_ios_deps()
 
     async def list_step():
-        devs = await usbmux_list_devices()
-        return devs
+        return await deps.usbmux_list_devices()
 
     if step == "usb":
         try:
@@ -962,7 +1003,7 @@ def run_ios_pairing_step(step: str, serial: str = "") -> tuple[bool, str]:
 
 def check_ios_wireless_tunnel_hint() -> str:
     """iOS 无线连接（实验）：说明与当前环境提示。"""
-    if not IOS_AVAILABLE:
+    if not _package_installed("pymobiledevice3"):
         return "需先安装 pymobiledevice3。"
     return (
         "实验功能：iOS 17+ 无线调试需在 Windows 上以管理员身份运行 "

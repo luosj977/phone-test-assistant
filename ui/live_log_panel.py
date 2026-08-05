@@ -48,12 +48,16 @@ class LiveLogPanel(QWidget):
         get_package: Callable[[], str],
         get_profile: Callable[[], AppProfile | None] | None = None,
         parent=None,
+        get_runtime_pid: Callable[[], Optional[str]] | None = None,
+        set_runtime_pid: Callable[[Optional[str]], None] | None = None,
     ):
         super().__init__(parent)
         self.setObjectName("liveLogPanel")
         self.state = state
         self.get_package = get_package
         self.get_profile = get_profile
+        self._get_runtime_pid = get_runtime_pid or (lambda: None)
+        self._set_runtime_pid = set_runtime_pid or (lambda _pid: None)
         self._tasks = []
         self.worker: LogcatWorker | HbLogsWorker | IosSyslogWorker | None = None
         self.capturing = False
@@ -99,17 +103,6 @@ class LiveLogPanel(QWidget):
         android_layout = QVBoxLayout(self.android_group)
         android_layout.setContentsMargins(0, 0, 0, 0)
         android_layout.setSpacing(8)
-
-        pid_row = QHBoxLayout()
-        pid_row.addWidget(_label("运行中 PID"))
-        self.pid_label = QLabel("未检测")
-        self.pid_label.setObjectName("hint")
-        pid_row.addWidget(self.pid_label, 1)
-        self.refresh_pid_btn = QPushButton("刷新 PID")
-        self.refresh_pid_btn.setObjectName("secondary")
-        self.refresh_pid_btn.clicked.connect(self.refresh_pid)
-        pid_row.addWidget(self.refresh_pid_btn)
-        android_layout.addLayout(pid_row)
 
         level_row = QHBoxLayout()
         level_row.addWidget(_label("日志级别"))
@@ -188,7 +181,7 @@ class LiveLogPanel(QWidget):
         self.autoscroll_check.setChecked(True)
         layout.addWidget(self.autoscroll_check)
 
-        self.status_label = QLabel("选择应用包名后点击「刷新 PID」，再开始捕获实时 logcat。")
+        self.status_label = QLabel("选择包名后点击「检测」确认运行状态，再开始捕获实时 logcat。")
         self.status_label.setObjectName("hint")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
@@ -261,22 +254,17 @@ class LiveLogPanel(QWidget):
                 "iOS 默认读取 App 沙盒日志。若需系统级日志可切换为「系统 syslog」。"
             )
         else:
-            self.status_label.setText("选择应用包名后点击「刷新 PID」，再开始捕获实时 logcat。")
+            self.status_label.setText(
+                "选择包名后点击「检测」确认运行状态，再开始捕获实时 logcat。"
+            )
 
     def on_package_changed(self):
-        self.pid_label.setText("未检测")
-        self.pid_label.setObjectName("hint")
-        self._restyle_pid()
         if self.state.is_ios():
             pkg = self.get_package().strip()
             if pkg:
                 self.ios_filter_edit.setPlaceholderText(
                     f"可选关键词过滤（当前 App: {normalize_ios_bundle_id(pkg)}）"
                 )
-
-    def _restyle_pid(self):
-        self.pid_label.style().unpolish(self.pid_label)
-        self.pid_label.style().polish(self.pid_label)
 
     def _choose_save_dir(self):
         d = QFileDialog.getExistingDirectory(
@@ -285,30 +273,6 @@ class LiveLogPanel(QWidget):
         if d:
             self.save_dir_edit.setText(d)
             self.state.set_platform_save_dir(d)
-
-    def refresh_pid(self):
-        if not self.state.is_current_ready() or self.state.is_ios():
-            return
-        pkg = self.get_package().strip()
-        if not pkg:
-            return
-        backend = self.state.get_backend()
-        task = run_async(
-            backend.get_pid,
-            on_success=self._on_pid_result,
-            on_error=lambda _err: self.pid_label.setText("获取失败"),
-            args=(self.state.current_serial, pkg),
-        )
-        self._tasks.append(task)
-
-    def _on_pid_result(self, pid: Optional[str]):
-        if pid:
-            self.pid_label.setText(pid)
-            self.pid_label.setObjectName("statusOk")
-        else:
-            self.pid_label.setText("未运行 (请先在手机上打开该应用)")
-            self.pid_label.setObjectName("statusWarn")
-        self._restyle_pid()
 
     def _start_capture(self):
         if not self.state.is_current_ready():
@@ -361,13 +325,13 @@ class LiveLogPanel(QWidget):
             return pid
 
         def on_pid(pid):
-            self._on_pid_result(pid)
+            self._set_runtime_pid(pid)
             if not pid:
                 reply = QMessageBox.question(
                     self,
                     "应用未运行",
                     f"未检测到 {pkg} 正在运行，是否仍要开始抓取全部 logcat（不按 PID 过滤）？\n"
-                    "建议先在手机上打开该应用后再点击「刷新 PID」。",
+                    "建议先在手机上打开该应用，并在日志类型旁点击「检测」。",
                     QMessageBox.Yes | QMessageBox.No,
                 )
                 if reply != QMessageBox.Yes:

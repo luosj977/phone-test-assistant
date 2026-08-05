@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
 )
 
 from core.config import autodetect_adb
-from core.ios_manager import check_ios_wireless_tunnel_hint, ios_dependency_hint
 from core.state import AppState
 from ui.ios_pairing_wizard import open_ios_pairing_wizard
 from ui.profile_edit_dialog import ProfileEditDialog
@@ -126,11 +125,15 @@ class SettingsTab(QWidget):
         ios_btn_row.addWidget(wizard_btn)
         ios_btn_row.addStretch(1)
         ios_layout.addLayout(ios_btn_row)
-        self.ios_status_label = QLabel(ios_dependency_hint())
+        self.ios_status_label = QLabel("点击「检测 iOS 环境」查看 pymobiledevice3 与设备配对状态。")
         self.ios_status_label.setWordWrap(True)
         ios_layout.addWidget(self.ios_status_label)
         ios_layout.addWidget(_section_label("无线（实验）"))
-        wireless_hint = QLabel(check_ios_wireless_tunnel_hint())
+        wireless_hint = QLabel(
+            "实验功能：iOS 17+ 无线调试需在 Windows 上以管理员身份运行 "
+            "`pymobiledevice3 remote start-tunnel`，并开启 iPhone 开发者模式。"
+            "当前版本仅 USB 稳定支持；无线能力后续迭代。"
+        )
         wireless_hint.setObjectName("hint")
         wireless_hint.setWordWrap(True)
         ios_layout.addWidget(wireless_hint)
