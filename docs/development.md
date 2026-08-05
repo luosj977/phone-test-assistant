@@ -14,6 +14,8 @@ cd phone-test-assistant
 pyenv install 3.12.10
 pyenv local 3.12.10
 python -m pip install -r requirements.txt
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
 powershell -ExecutionPolicy Bypass -File scripts\verify_setup.ps1
 run.bat
 ```
