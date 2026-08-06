@@ -26,7 +26,7 @@ class AnimatedProgressPanel(QWidget):
         top.addWidget(self.current_file_label, 1)
         layout.addLayout(top)
 
-        bars = QHBoxLayout()
+        bars = QVBoxLayout()
         bars.setSpacing(8)
         self.overall = QProgressBar()
         self.overall.setFormat("总进度 %p%")
@@ -42,7 +42,7 @@ class AnimatedProgressPanel(QWidget):
         bars.addWidget(self.current, 1)
         layout.addLayout(bars)
 
-        self.setMaximumHeight(44)
+        self.setMaximumHeight(64)
 
         self._overall_anim = QPropertyAnimation(self.overall, b"value", self)
         self._overall_anim.setDuration(200)

@@ -35,6 +35,8 @@ DEFAULTS: Dict[str, Any] = {
     "android_media_shortcuts": [dict(item) for item in DEFAULT_ANDROID_MEDIA_SHORTCUTS],
     "ios_media_shortcuts": [dict(item) for item in DEFAULT_IOS_MEDIA_SHORTCUTS],
     "theme": "light",
+    "video_codec": "h264",
+    "transcode_quality": "balanced",
 }
 
 

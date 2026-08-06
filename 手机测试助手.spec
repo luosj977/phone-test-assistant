@@ -5,6 +5,7 @@ from PyInstaller.utils.hooks import collect_submodules
 hiddenimports = [
     "PySide6.QtMultimedia",
     "PySide6.QtMultimediaWidgets",
+    "pillow_heif",
     "pymobiledevice3.exceptions",
     "pymobiledevice3.lockdown",
     "pymobiledevice3.services.afc",

@@ -1,4 +1,4 @@
-# 手机测试助手
+﻿# 手机测试助手
 
 Windows 桌面工具，面向移动 App 功能测试人员，从 Android 与 iOS 手机提取日志、截图和录屏。两个平台的设备可同时连接，在同一界面中切换。
 
@@ -37,6 +37,7 @@ Windows 桌面工具，面向移动 App 功能测试人员，从 Android 与 iOS
 - Windows 10 或 Windows 11
 - Android：[Platform-Tools (adb)](https://developer.android.com/tools/releases/platform-tools)，手机开启 USB 调试
 - iOS：**必须安装 Apple Mobile Device 驱动**（见下方），手机已「信任此电脑」；iOS 16+ 需开启开发者模式
+- **ffmpeg**（可选但推荐）：用于 iOS 视频 HEVC 转码预览与视频缩略图生成，见下方 ffmpeg 安装说明
 - 从源码运行：Python **3.12.10**（见 `.python-version`）、[pyenv-win](https://github.com/pyenv-win/pyenv-win)
 
 使用 exe 时不需要安装 Python，但 **iOS 功能仍需要 Apple 驱动**。
@@ -59,6 +60,23 @@ winget install --id Apple.AppleMobileDeviceSupport --accept-package-agreements -
 3. 运行自检：`powershell -ExecutionPolicy Bypass -File scripts\verify_setup.ps1`
 
 也可从 Microsoft Store 安装 **Apple Devices**，或安装 **iTunes for Windows**。
+
+### ffmpeg 安装（可选但推荐）
+
+用于 iOS HEVC 视频的转码预览与视频缩略图生成。
+
+```powershell
+winget install --id Gyan.FFmpeg --accept-package-agreements --accept-source-agreements
+```
+
+或从 [ffmpeg.org](https://ffmpeg.org/download.html) 下载，将 `bin` 目录添加到系统 PATH 环境变量。
+
+安装后验证：
+
+```powershell
+ffmpeg -version
+ffprobe -version
+```
 
 ## 从源码运行
 
@@ -108,3 +126,4 @@ AdbWirelessTool/
 ```
 
 配置保存在 `%APPDATA%\AdbWirelessTool\config.json`，Android 与 iOS 各自记忆保存目录。
+

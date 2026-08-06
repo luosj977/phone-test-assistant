@@ -38,8 +38,18 @@ if errorlevel 1 (
 
 echo [INFO] pyenv found.
 for /f "delims=" %%i in ('pyenv version 2^>^&1') do echo [INFO] pyenv: %%i
-echo.
-
+echo.
+
+rem --- ffmpeg (optional) ---
+if exist "D:\ffmpeg\bin\ffmpeg.exe" (
+    set "PATH=!PATH!;D:\ffmpeg\bin"
+    echo [INFO] ffmpeg found: D:\ffmpeg\bin\ffmpeg.exe
+) else (
+    echo [INFO] ffmpeg not found. Video will use direct playback.
+    echo       Install: winget install --id Gyan.FFmpeg
+)
+echo.
+
 rem --- resolve python ---
 set "PYTHON="
 for /f "delims=" %%i in ('pyenv which python 2^>^&1') do set "PYTHON=%%i"
