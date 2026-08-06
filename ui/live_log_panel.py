@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 from datetime import datetime
-from typing import Callable, Optional
+from typing import Callable, Optional, cast
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from core.app_profiles import AppProfile
 from core.config import normalize_ios_bundle_id
+from core.ios_manager import IosBackend
 from core.state import AppState
 from ui.ios_pairing_wizard import open_ios_pairing_wizard
 from workers.async_task import run_async
@@ -140,7 +141,7 @@ class LiveLogPanel(QWidget):
         self.duration_spin = QSpinBox()
         self.duration_spin.setRange(1, 720)
         self.duration_spin.setSuffix(" 分钟")
-        self.duration_spin.setValue(max(1, int(self.state.config.get("log_max_duration_sec", 1800)) // 60))
+        self.duration_spin.setValue(max(1, int(self.state.config.get("log_max_duration_sec") or 1800) // 60))
         layout.addWidget(self.duration_spin)
 
         layout.addWidget(_label("文件上限"))
@@ -312,7 +313,10 @@ class LiveLogPanel(QWidget):
             QMessageBox.warning(self, "提示", "请先选择日志保存目录。")
             return
         self.state.set_platform_save_dir(save_dir)
-        serial = self.state.current_serial
+        serial = self.state.current_serial or ""
+        if not serial:
+            QMessageBox.warning(self, "提示", "当前没有可用设备。")
+            return
         backend = self.state.get_backend()
 
         self.start_btn.setEnabled(False)
@@ -378,8 +382,11 @@ class LiveLogPanel(QWidget):
             QMessageBox.warning(self, "提示", "请先选择日志保存目录。")
             return
         self.state.set_platform_save_dir(save_dir)
-        serial = self.state.current_serial
-        backend = self.state.get_backend()
+        serial = self.state.current_serial or ""
+        if not serial:
+            QMessageBox.warning(self, "提示", "当前没有可用设备。")
+            return
+        backend = cast(IosBackend, self.state.get_backend())
         local_path = self._log_filename(bundle_id)
         self._prepare_capture_ui(local_path)
 
@@ -403,8 +410,11 @@ class LiveLogPanel(QWidget):
             QMessageBox.warning(self, "提示", "请先选择日志保存目录。")
             return
         self.state.set_platform_save_dir(save_dir)
-        serial = self.state.current_serial
-        backend = self.state.get_backend()
+        serial = self.state.current_serial or ""
+        if not serial:
+            QMessageBox.warning(self, "提示", "当前没有可用设备。")
+            return
+        backend = cast(IosBackend, self.state.get_backend())
         local_path = self._log_filename(filter_text + "_syslog")
         self._prepare_capture_ui(local_path)
 

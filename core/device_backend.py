@@ -57,6 +57,14 @@ class DeviceBackend(Protocol):
     def pull_to_cache(self, serial: str, remote_path: str) -> str:
         ...
 
+    def thumb_cache_path(self, serial: str, remote_path: str) -> str:
+        ...
+
+    def read_remote_prefix(
+        self, serial: str, remote_path: str, max_bytes: int = 384 * 1024
+    ) -> bytes:
+        ...
+
     def remove_remote_file(self, serial: str, remote_path: str, bundle_id: str = "") -> None:
         ...
 

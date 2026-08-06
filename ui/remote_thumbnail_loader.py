@@ -17,6 +17,10 @@ _THUMB_EDGE = 240
 _PREFIX_BYTES = 384 * 1024
 
 
+def _save_jpeg(image: QImage, path: str) -> None:
+    image.save(path, "JPEG", quality=80)  # type: ignore[call-arg]
+
+
 class RemoteThumbnailLoader(QObject):
     thumbnail_ready = Signal(str, QPixmap)
     thumbnail_failed = Signal(str)
@@ -237,7 +241,7 @@ class RemoteThumbnailLoader(QObject):
                 image = self._decode_thumb_from_file(frame_path)
             if not image.isNull():
                 if thumb_path:
-                    image.save(thumb_path, "JPEG", quality=80)
+                    _save_jpeg(image, thumb_path)
                 # 清理临时帧文件
                 try:
                     os.unlink(frame_path)
@@ -277,7 +281,7 @@ class RemoteThumbnailLoader(QObject):
                 image = self._decode_thumb_from_bytes(data)
                 if not image.isNull():
                     if thumb_path:
-                        image.save(thumb_path, "JPEG", quality=80)
+                        _save_jpeg(image, thumb_path)
                     return image
             except Exception:
                 pass
@@ -287,7 +291,7 @@ class RemoteThumbnailLoader(QObject):
         if image.isNull():
             raise RuntimeError("图片解码失败")
         if thumb_path:
-            image.save(thumb_path, "JPEG", quality=80)
+            _save_jpeg(image, thumb_path)
         return image
 
     def _process_next(self):

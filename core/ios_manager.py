@@ -895,13 +895,14 @@ class IosBackend:
     def read_remote_text(
         self, serial: str, path: str, max_bytes: int = 512 * 1024, bundle_id: str = ""
     ) -> str:
-        cache = self.pull_to_cache(serial, path) if not bundle_id else None
         if bundle_id:
             import tempfile as tf
 
             fd, cache = tf.mkstemp(suffix=os.path.splitext(path)[1] or ".log")
             os.close(fd)
             self.pull_file_blocking(serial, path, cache, bundle_id=bundle_id)
+        else:
+            cache = self.pull_to_cache(serial, path)
         with open(cache, "rb") as f:
             data = f.read(max_bytes)
         text = data.decode("utf-8", errors="replace")

@@ -18,7 +18,8 @@ class AppState(QObject):
     def __init__(self):
         super().__init__()
         self.config = Config()
-        self.registry = DeviceRegistry(self.config.get("adb_path", "adb"))
+        adb_path = str(self.config.get("adb_path") or "adb")
+        self.registry = DeviceRegistry(adb_path)
         self.devices: List[Device] = []
         self.current_serial: Optional[str] = None
         self.current_platform: Optional[str] = None

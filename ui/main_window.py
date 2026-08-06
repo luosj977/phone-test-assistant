@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -38,7 +38,7 @@ class MainWindow(QMainWindow):
         self.resize(1080, 760)
         self.setMinimumSize(900, 600)
 
-        self._restore_geometry: QPoint | None = None
+        self._restore_geometry: QRect | None = None
         self._pseudo_maximized = False
 
         self.state = AppState()

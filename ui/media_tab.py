@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from core.adb_manager import guess_file_type
 from core.browse_roots import browse_roots, resolve_default_root
+from core.device_backend import MediaKind
 from core.models import RemoteEntry
 from core.state import AppState
 from ui.components.animated_progress_panel import AnimatedProgressPanel
@@ -363,7 +364,8 @@ class MediaTab(QWidget):
         self.transfer.set_status("正在定位相册目录...")
 
         def work():
-            return self._resolve_browse_path(self.state.current_serial, preferred)
+            serial = self.state.current_serial or ""
+            return self._resolve_browse_path(serial, preferred)
 
         def on_ok(resolved: str):
             try:
@@ -535,7 +537,7 @@ class MediaTab(QWidget):
     def _recent_limit(self) -> int:
         return int(self.state.config.get("recent_media_limit", 10) or 10)
 
-    def _pull_recent(self, kind: str):
+    def _pull_recent(self, kind: MediaKind):
         if not self.state.is_current_ready():
             QMessageBox.warning(self, "提示", "当前没有可用设备。")
             return
@@ -592,8 +594,8 @@ class MediaTab(QWidget):
         self.state.set_platform_save_dir(save_dir)
         dev = self.state.get_current_device()
         auto_transcode = self.chk_transcode.isChecked()
-        video_codec = self.state.config.get("video_codec", "h264")
-        transcode_quality = self.state.config.get("transcode_quality", "balanced")
+        video_codec = str(self.state.config.get("video_codec") or "h264")
+        transcode_quality = str(self.state.config.get("transcode_quality") or "balanced")
 
         self.worker = PullWorker(
             self.state.get_backend(), dev, paths, save_dir,

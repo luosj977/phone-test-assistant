@@ -284,7 +284,7 @@ class SettingsTab(QWidget):
         self.log_duration_spin.setRange(1, 720)
         self.log_duration_spin.setSuffix(" 分钟")
         self.log_duration_spin.setValue(
-            max(1, int(self.state.config.get("log_max_duration_sec", 1800)) // 60)
+            max(1, int(self.state.config.get("log_max_duration_sec") or 1800) // 60)
         )
         self.log_size_spin = QSpinBox()
         self.log_size_spin.setRange(1, 500)
@@ -469,7 +469,7 @@ class SettingsTab(QWidget):
         self._notify_log_tab()
 
     def _open_pairing_wizard(self):
-        serial = self.state.current_serial if self.state.is_ios() else ""
+        serial = (self.state.current_serial or "") if self.state.is_ios() else ""
         open_ios_pairing_wizard(self.state, serial, self)
 
     def _browse_adb(self):

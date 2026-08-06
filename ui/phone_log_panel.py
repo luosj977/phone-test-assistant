@@ -272,7 +272,10 @@ class PhoneLogPanel(QWidget):
         return selected
 
     def _view_entry(self, entry: RemoteEntry):
-        serial = self.state.current_serial
+        serial = self.state.current_serial or ""
+        if not serial:
+            QMessageBox.warning(self, "提示", "当前没有可用设备。")
+            return
         self.status_label.setText(f"正在读取：{entry.name}...")
 
         def work():
@@ -306,7 +309,10 @@ class PhoneLogPanel(QWidget):
         )
         if reply != QMessageBox.Yes:
             return
-        serial = self.state.current_serial
+        serial = self.state.current_serial or ""
+        if not serial:
+            QMessageBox.warning(self, "提示", "当前没有可用设备。")
+            return
         self.delete_btn.setEnabled(False)
 
         bundle = self._current_bundle_id(entries[0])

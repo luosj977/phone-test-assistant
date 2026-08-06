@@ -12,5 +12,5 @@ if getattr(sys, "frozen", False) and "IPython" not in sys.modules:
     def _start_ipython(*_args, **_kwargs):
         raise RuntimeError("IPython 交互 shell 在打包版中不可用")
 
-    _ipython.start_ipython = _start_ipython
+    _ipython.start_ipython = _start_ipython  # type: ignore[attr-defined]
     sys.modules["IPython"] = _ipython

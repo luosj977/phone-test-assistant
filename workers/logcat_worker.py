@@ -71,9 +71,13 @@ class LogcatWorker:
             self.local_path,
         )
         self.signals.status.emit("正在捕获日志...")
+        stdout = self._proc.stdout
+        if stdout is None:
+            self.signals.failed.emit("logcat 进程未提供输出流。")
+            return
         try:
             with open(self.local_path, "w", encoding="utf-8", errors="replace") as f:
-                for raw_line in self._proc.stdout:
+                for raw_line in stdout:
                     if limits.should_stop():
                         stop_reason = limits.stop_reason or stop_reason
                         break

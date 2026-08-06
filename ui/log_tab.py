@@ -61,7 +61,7 @@ class LogTab(QWidget):
         self.pkg_combo.currentTextChanged.connect(self._on_package_changed)
         self.pkg_row.addWidget(self.pkg_combo, 1)
         self.third_party_check = QCheckBox("仅第三方应用")
-        self.third_party_check.setChecked(self.state.config.get("third_party_only", True))
+        self.third_party_check.setChecked(bool(self.state.config.get("third_party_only", True)))
         self.third_party_check.stateChanged.connect(self._on_third_party_toggled)
         self.pkg_row.addWidget(self.third_party_check)
         self.refresh_pkg_btn = QPushButton("刷新应用列表")

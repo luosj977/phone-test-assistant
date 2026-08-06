@@ -589,7 +589,7 @@ class ThemeManager(QObject):
         if theme is not None:
             self._theme = "dark" if theme == "dark" else "light"
         app = QApplication.instance()
-        if app:
+        if isinstance(app, QApplication):
             app.setStyleSheet(_build_qss(tokens_for(self._theme)))
         if self._config is not None:
             self._config.set("theme", self._theme)
