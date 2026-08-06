@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRect, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QLabel, QSizePolicy
 
 from core.adb_manager import guess_file_type
@@ -220,7 +220,7 @@ class MediaGallery(QAbstractScrollArea):
             path = entry.full_path
             if path in self._tiles:
                 continue
-            if guess_file_type(entry.name) != "image":
+            if guess_file_type(entry.name) not in ("image", "video"):
                 continue
             needed.append(path)
         if needed == self._last_needed:
@@ -308,6 +308,20 @@ class MediaGallery(QAbstractScrollArea):
             tile = self._tiles.get(entry.full_path)
             if tile is not None:
                 painter.drawPixmap(rect.topLeft(), tile)
+                if guess_file_type(entry.name) == "video":
+                    overlay = QColor(0, 0, 0, 80)
+                    painter.fillRect(rect, overlay)
+                    cx, cy = rect.center().x(), rect.center().y()
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QColor(255, 255, 255, 200))
+                    painter.drawEllipse(cx - 12, cy - 12, 24, 24)
+                    painter.setBrush(QColor(0, 0, 0, 180))
+                    tri = QPainterPath()
+                    tri.moveTo(cx - 4, cy - 7)
+                    tri.lineTo(cx - 4, cy + 7)
+                    tri.lineTo(cx + 9, cy)
+                    tri.closeSubpath()
+                    painter.drawPath(tri)
             else:
                 painter.fillRect(rect, placeholder)
                 if guess_file_type(entry.name) == "video":
@@ -328,3 +342,4 @@ class MediaGallery(QAbstractScrollArea):
                 painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "✓")
 
         painter.end()
+

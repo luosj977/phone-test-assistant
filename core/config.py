@@ -24,6 +24,8 @@ DEFAULTS: Dict[str, Any] = {
     "log_max_file_mb": 50,
     "ios_log_source": "sandbox",
     "theme": "light",
+    "video_codec": "h264",
+    "transcode_quality": "balanced",
 }
 
 

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QVBoxLayout,
     QWidget,
+    QCheckBox,
 )
 
 from core.adb_manager import guess_file_type
@@ -221,10 +222,13 @@ class MediaTab(QWidget):
         self.extract_folder_btn.clicked.connect(self._start_pull_current_folder)
         action_row.addWidget(self.extract_folder_btn)
         self.stop_btn = QPushButton("停止")
-        self.stop_btn.setObjectName("danger")
+        self.stop_btn.setObjectName("ghost")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop_pull)
         action_row.addWidget(self.stop_btn)
+        self.chk_transcode = QCheckBox("视频自动转码")
+        self.chk_transcode.setChecked(True)
+        action_row.addWidget(self.chk_transcode)
         action_row.addStretch(1)
         extract_layout.addLayout(action_row)
 
@@ -239,6 +243,7 @@ class MediaTab(QWidget):
         backend = self.state.registry.android
         serial = self.state.current_serial or ""
         self.thumb_loader = RemoteThumbnailLoader(backend, serial, self)
+        self.thumb_loader.images_only = False
         self.thumb_loader.thumbnail_ready.connect(self._on_thumb_ready)
         self.thumb_loader.thumbnail_failed.connect(self._on_thumb_failed)
 
@@ -595,8 +600,16 @@ class MediaTab(QWidget):
         os.makedirs(save_dir, exist_ok=True)
         self.state.set_platform_save_dir(save_dir)
         dev = self.state.get_current_device()
+        auto_transcode = self.chk_transcode.isChecked()
+        video_codec = self.state.config.get("video_codec", "h264")
+        transcode_quality = self.state.config.get("transcode_quality", "balanced")
 
-        self.worker = PullWorker(self.state.get_backend(), dev, paths, save_dir)
+        self.worker = PullWorker(
+            self.state.get_backend(), dev, paths, save_dir,
+            auto_transcode=auto_transcode,
+            video_codec=video_codec,
+            transcode_quality=transcode_quality,
+        )
         s = self.worker.signals
         s.scan_status.connect(self.transfer.set_status)
         s.file_started.connect(self._on_file_started)
@@ -604,6 +617,8 @@ class MediaTab(QWidget):
         s.file_finished.connect(self._on_file_finished)
         s.finished.connect(self._on_finished)
         s.failed.connect(self._on_failed)
+        s.phase_changed.connect(self._on_phase_changed)
+        s.transcode_progress.connect(self._on_transcode_progress)
 
         self.extract_btn.setEnabled(False)
         self.extract_folder_btn.setEnabled(False)
@@ -626,6 +641,21 @@ class MediaTab(QWidget):
             else f"{speed / 1024:.1f} KB/s"
         )
         self.transfer.set_status(f"正在提取... 用时 {elapsed:.0f} 秒，速度 {speed_str}")
+
+    def _on_phase_changed(self, phase: str):
+        if phase == "transcode":
+            self.transfer.set_status("正在转码视频，请稍候...")
+            self.transfer.set_current_file("")
+        elif phase == "done":
+            self.transfer.set_status("处理完成")
+
+    def _on_transcode_progress(self, remote_path: str, pct: float):
+        name = remote_path.rsplit("/", 1)[-1]
+        self.transfer.set_current_file(f"转码: {name}")
+        self.transfer.set_progress(
+            self.transfer.overall.value(),
+            int(pct * 100),
+        )
 
     def _on_file_finished(self, remote_path: str, ok: bool, message: str):
         if not ok:
@@ -666,3 +696,4 @@ class MediaTab(QWidget):
         if self.worker:
             self.worker.stop()
             self.transfer.set_status("正在停止...")
+

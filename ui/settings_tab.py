@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -139,6 +139,49 @@ class SettingsTab(QWidget):
         ios_layout.addWidget(wireless_hint)
         layout.addWidget(ios_box)
 
+        # —— 视频导出 ——
+        video_box = QGroupBox("视频导出")
+        video_layout = QVBoxLayout(video_box)
+        video_layout.setSpacing(8)
+        ffmpeg_row = QHBoxLayout()
+        ffmpeg_row.addWidget(QLabel("ffmpeg 状态:"))
+        self.ffmpeg_status_label = QLabel("")
+        self.ffmpeg_status_label.setObjectName("hint")
+        ffmpeg_row.addWidget(self.ffmpeg_status_label, 1)
+        ffmpeg_check_btn = QPushButton("检测")
+        ffmpeg_check_btn.setObjectName("secondary")
+        ffmpeg_check_btn.clicked.connect(self._check_ffmpeg)
+        ffmpeg_row.addWidget(ffmpeg_check_btn)
+        ffmpeg_row.addStretch(1)
+        video_layout.addLayout(ffmpeg_row)
+        codec_row = QHBoxLayout()
+        codec_row.addWidget(QLabel("导出编码格式:"))
+        self.codec_combo = QComboBox()
+        self.codec_combo.addItem("H.264 (兼容性最佳)", "h264")
+        self.codec_combo.addItem("H.265 (体积更小)", "hevc")
+        self.codec_combo.addItem("不转码 (原始格式)", "original")
+        self.codec_combo.setMinimumWidth(180)
+        idx = self.codec_combo.findData(self.state.config.get("video_codec", "h264"))
+        if idx >= 0: self.codec_combo.setCurrentIndex(idx)
+        self.codec_combo.currentIndexChanged.connect(self._save_codec)
+        codec_row.addWidget(self.codec_combo)
+        codec_row.addStretch(1)
+        video_layout.addLayout(codec_row)
+        quality_row = QHBoxLayout()
+        quality_row.addWidget(QLabel("转码质量预设:"))
+        self.quality_combo = QComboBox()
+        self.quality_combo.addItem("快速 (preset fast)", "fast")
+        self.quality_combo.addItem("均衡 (preset medium)", "balanced")
+        self.quality_combo.addItem("高质量 (preset slow)", "high")
+        self.quality_combo.setMinimumWidth(180)
+        idx = self.quality_combo.findData(self.state.config.get("transcode_quality", "balanced"))
+        if idx >= 0: self.quality_combo.setCurrentIndex(idx)
+        self.quality_combo.currentIndexChanged.connect(self._save_quality)
+        quality_row.addWidget(self.quality_combo)
+        quality_row.addStretch(1)
+        video_layout.addLayout(quality_row)
+        video_layout.addWidget(QLabel("提示: 转码后文件自动保存为 .mp4 格式，原始文件不会被覆盖。"))
+        layout.addWidget(video_box)
         # —— Profile ——
         profile_box = QGroupBox("测试 App Profile")
         profile_layout = QVBoxLayout(profile_box)
@@ -231,6 +274,25 @@ class SettingsTab(QWidget):
         theme = self.theme_combo.currentData()
         if theme:
             get_theme_manager().apply(theme)
+
+    def _check_ffmpeg(self):
+        from core.video_transcoder import find_ffmpeg
+        ffmpeg = find_ffmpeg()
+        if ffmpeg:
+            self.ffmpeg_status_label.setText(f"已找到: {ffmpeg}")
+            self.ffmpeg_status_label.setObjectName("statusOk")
+        else:
+            self.ffmpeg_status_label.setText("未安装，视频将以原始格式导出")
+            self.ffmpeg_status_label.setObjectName("statusErr")
+        self._restyle(self.ffmpeg_status_label)
+
+    def _save_codec(self):
+        codec = self.codec_combo.currentData()
+        self.state.config.set("video_codec", codec)
+
+    def _save_quality(self):
+        quality = self.quality_combo.currentData()
+        self.state.config.set("transcode_quality", quality)
 
     def _reload_profile_list(self):
         self.profile_list.clear()

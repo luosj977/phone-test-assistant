@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from .models import AppPackage, Device, RemoteEntry, RemoteFile
 IOS_AVAILABLE = False
 IOS_IMPORT_ERROR = ""
 _IOS_DEPS: Any = None  # SimpleNamespace | False | None
+_IOS_PULL_LOCK = threading.Lock()
 
 
 def _package_installed(name: str) -> bool:
@@ -610,9 +612,9 @@ class IosBackend:
                     size = _size_from_stat(info)
                 except Exception:  # noqa: BLE001
                     size = 0
-                name = base.rsplit("/", 1)[-1]
+                rel = base.lstrip("/")
                 results.append(
-                    RemoteFile(remote_path=base, rel_path=name, size=size, bundle_id=bundle_id)
+                    RemoteFile(remote_path=base, rel_path=rel, size=size, bundle_id=bundle_id)
                 )
         return results
 
@@ -674,7 +676,8 @@ class IosBackend:
                 f.write(data)
 
         try:
-            _run_async(inner())
+            with _IOS_PULL_LOCK:
+                _run_async(inner())
         except Exception as exc:  # noqa: BLE001
             raise _translate_ios_error(exc) from exc
 

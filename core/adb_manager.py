@@ -252,8 +252,8 @@ class AdbManager:
                     results.append(RemoteFile(remote_path=fp, rel_path=rel, size=size))
             else:
                 size = self.stat_size(serial, base) or 0
-                name = base.rsplit("/", 1)[-1]
-                results.append(RemoteFile(remote_path=base, rel_path=name, size=size))
+                rel = base.lstrip("/")
+                results.append(RemoteFile(remote_path=base, rel_path=rel, size=size))
         return results
 
     # ------------------------------------------------------------------
