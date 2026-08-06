@@ -4,7 +4,16 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+
+from .media_shortcuts import (
+    DEFAULT_ANDROID_MEDIA_SHORTCUTS,
+    DEFAULT_IOS_MEDIA_SHORTCUTS,
+    default_media_shortcuts,
+    media_dirs_for_role,
+    media_shortcuts_config_key,
+    normalize_media_shortcuts,
+)
 
 APP_DIR_NAME = "AdbWirelessTool"
 
@@ -23,6 +32,8 @@ DEFAULTS: Dict[str, Any] = {
     "log_max_duration_sec": 1800,
     "log_max_file_mb": 50,
     "ios_log_source": "sandbox",
+    "android_media_shortcuts": [dict(item) for item in DEFAULT_ANDROID_MEDIA_SHORTCUTS],
+    "ios_media_shortcuts": [dict(item) for item in DEFAULT_IOS_MEDIA_SHORTCUTS],
     "theme": "light",
     "video_codec": "h264",
     "transcode_quality": "balanced",
@@ -107,6 +118,9 @@ class Config:
             from .app_profiles import DEFAULT_PROFILES
 
             self._data["app_profiles"] = list(DEFAULT_PROFILES)
+        for platform in ("android", "ios"):
+            key = media_shortcuts_config_key(platform)
+            self._data[key] = normalize_media_shortcuts(self._data.get(key), platform)
 
     def save(self):
         try:
@@ -154,3 +168,20 @@ class Config:
         if not self._data.get("save_dir"):
             self._data["save_dir"] = path
         self.save()
+
+    def get_media_shortcuts(self, platform: str) -> List[Dict[str, str]]:
+        key = media_shortcuts_config_key(platform)
+        return normalize_media_shortcuts(self._data.get(key), platform)
+
+    def set_media_shortcuts(self, platform: str, items: List[Dict[str, str]]):
+        key = media_shortcuts_config_key(platform)
+        self._data[key] = normalize_media_shortcuts(items, platform)
+        self.save()
+
+    def reset_media_shortcuts(self, platform: str) -> List[Dict[str, str]]:
+        items = default_media_shortcuts(platform)
+        self.set_media_shortcuts(platform, items)
+        return items
+
+    def media_dirs_for_role(self, platform: str, role: str) -> List[str]:
+        return media_dirs_for_role(self.get_media_shortcuts(platform), role)

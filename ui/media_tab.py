@@ -34,19 +34,6 @@ from ui.remote_thumbnail_loader import RemoteThumbnailLoader
 from workers.async_task import run_async
 from workers.pull_worker import PullWorker
 
-# 快捷工作目录入口暂不可靠，先注释保留以便后续按机型恢复
-# ANDROID_QUICK_PATHS = [
-#     ("截图", "/sdcard/Pictures/Screenshots"),
-#     ("录屏", "/sdcard/DCIM/ScreenRecords"),
-#     ("相机", "/sdcard/DCIM/Camera"),
-#     ("下载", "/sdcard/Download"),
-# ]
-# IOS_QUICK_PATHS = [
-#     ("截图", "/DCIM"),
-#     ("录屏", "/DCIM"),
-#     ("相册", "/DCIM"),
-# ]
-
 ANDROID_PATH_PREFIXES = ("/sdcard", "/storage", "/mnt")
 IOS_DCIM_ROOT = "/DCIM"
 
@@ -79,6 +66,9 @@ class MediaTab(QWidget):
         dev = self.state.get_current_device()
         return (dev.model if dev else "") or ""
 
+    def refresh_shortcuts_from_settings(self):
+        """设置页修改媒体快捷目录后的回调；新 UI 无快捷按钮，一键提取会即时读配置。"""
+        return
     def _default_path(self) -> str:
         return resolve_default_root(self._platform_key(), self._device_model())
 
@@ -560,7 +550,8 @@ class MediaTab(QWidget):
         self.transfer.set_status(f"正在查找最新{label}...")
 
         def work():
-            return backend.list_recent_media(dev.serial, kind, limit)
+            roots = self.state.config.media_dirs_for_role(self._platform_key(), kind)
+            return backend.list_recent_media(dev.serial, kind, limit, roots=roots or None)
 
         def on_ok(entries: list[RemoteEntry]):
             if not entries:

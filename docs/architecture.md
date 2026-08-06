@@ -51,9 +51,9 @@ workers/  后台线程任务（日志捕获、文件拉取）
 
 ### 配置
 
-**`core/config.py`** 的 `Config` 读写 `%APPDATA%\AdbWirelessTool\config.json`。`DEFAULTS` 是唯一的默认值来源，新增配置项必须先在这里登记，`load()` 只会读取 `DEFAULTS` 里存在的键。
+**`core/config.py`** 的 `Config` 读写 `%APPDATA%\AdbWirelessTool\config.json`。`DEFAULTS` 是唯一的默认值来源，新增配置项必须先在这里登记，`load()` 只会读取 `DEFAULTS` 里存在的键。每次 `set()` 都会立即落盘，不需要显式保存。
 
-每次 `set()` 都会立即落盘，不需要显式保存。
+**`core/media_shortcuts.py`** 定义「媒体快捷目录」的数据结构与规范化：每条含 `label`、`path`、`role`（`screenshot` / `recording` / 空）。`ui/media_tab.py` 用它生成快捷按钮；用途为截图/录屏的路径传给 `list_recent_media(..., roots=)` 做一键提取。标签含「(备用)」的条目只参与搜索，不显示为按钮。
 
 **`core/app_profiles.py`** 的 `AppProfile` 描述一个被测 App 在两个平台上的标识与日志目录。`package_for_platform()` 和 `extra_log_paths_for_platform()` 让 UI 无需分支判断即可取到当前平台的值。
 

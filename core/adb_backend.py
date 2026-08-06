@@ -59,12 +59,21 @@ class AdbBackend:
     def list_dir(self, serial: str, path: str) -> List[RemoteEntry]:
         return self._adb.list_dir(serial, path)
 
-    def list_recent_media(self, serial: str, kind: MediaKind, limit: int = 10) -> List[RemoteEntry]:
-        roots = SCREENSHOT_DIRS if kind == "screenshot" else RECORDING_DIRS
+    def list_recent_media(
+        self,
+        serial: str,
+        kind: MediaKind,
+        limit: int = 10,
+        roots: Optional[List[str]] = None,
+    ) -> List[RemoteEntry]:
+        if roots:
+            search_roots = [p.strip() for p in roots if p and p.strip()]
+        else:
+            search_roots = list(SCREENSHOT_DIRS if kind == "screenshot" else RECORDING_DIRS)
         allowed_exts = IMAGE_EXTS if kind == "screenshot" else VIDEO_EXTS
         collected: list[tuple[float, RemoteEntry]] = []
 
-        for root in roots:
+        for root in search_roots:
             if not self._adb.is_dir(serial, root):
                 continue
             files = self._adb.find_files(serial, root)

@@ -548,12 +548,27 @@ class IosBackend:
         await walk(root, 0)
         return collected
 
-    def list_recent_media(self, serial: str, kind: MediaKind, limit: int = 10) -> List[RemoteEntry]:
+    def list_recent_media(
+        self,
+        serial: str,
+        kind: MediaKind,
+        limit: int = 10,
+        roots: Optional[List[str]] = None,
+    ) -> List[RemoteEntry]:
         async def inner():
             lockdown = await _connect_lockdown(serial)
             afc = _require_ios_deps().AfcService(lockdown)
             allowed = IMAGE_EXTS if kind == "screenshot" else VIDEO_EXTS
-            collected = await self._walk_media_files_async(afc, "/DCIM", allowed)
+            search_roots = [p.strip() for p in (roots or []) if p and p.strip()] or ["/DCIM"]
+            collected: list[tuple[float, RemoteEntry]] = []
+            seen_paths: set[str] = set()
+            for root in search_roots:
+                for item in await self._walk_media_files_async(afc, root, allowed):
+                    path = item[1].full_path
+                    if path in seen_paths:
+                        continue
+                    seen_paths.add(path)
+                    collected.append(item)
             if kind == "screenshot":
                 collected = [item for item in collected if guess_file_type(item[1].name) == "image"]
             else:

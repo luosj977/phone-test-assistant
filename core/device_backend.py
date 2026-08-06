@@ -26,7 +26,13 @@ class DeviceBackend(Protocol):
     def list_dir(self, serial: str, path: str) -> List[RemoteEntry]:
         ...
 
-    def list_recent_media(self, serial: str, kind: MediaKind, limit: int = 10) -> List[RemoteEntry]:
+    def list_recent_media(
+        self,
+        serial: str,
+        kind: MediaKind,
+        limit: int = 10,
+        roots: Optional[List[str]] = None,
+    ) -> List[RemoteEntry]:
         ...
 
     def expand_remote_paths(
